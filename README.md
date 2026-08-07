@@ -1,2 +1,10 @@
-# Mic_cell_comm_public_release
-Analysis of cell-cell communication across microglial cells.
+# Microglia cell communication analysis 
+
+> This repository includes code and plots. Exploratory analysis and intermediate processing files are too large for this repository.
+
+** Discovery dataset ** 
+
+
+** Replication with external datasets **
+
+
