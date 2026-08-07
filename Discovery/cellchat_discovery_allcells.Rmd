@@ -1,0 +1,717 @@
+---
+title: "Myeloid cell–cell communication analysis"
+subtitle: "Cellchat pipeline"
+author:  |
+ | Loren dos Santos 
+ | Federal University of Parana 
+ | Curitiba, PR, Brazil 
+ |
+ | Katia Lopes 
+ | Rush Alzheimer’s Disease Center
+ | Chicago, IL, USA
+date: "`r Sys.Date()`"
+output: 
+ rmarkdown::html_document:
+   theme: united
+   highlight: tango
+   code_folding: hide
+   toc: true
+   toc_float: true
+   df_print: paged
+   smooth_scroll: true
+   number_sections: false
+   self_contained: true  
+---
+
+```{r clean.variables, echo=FALSE}
+#This command clean all variables. BE CAREFULL!!! 
+rm(list = setdiff(ls(), lsf.str()))
+
+work_dir = "/pastel/Github_scripts/cell_comm_mic/discovery/"
+load("/pastel/projects/LR_Loren/scripts_450samples/check_qc_batch/mic_seurat_obj_437p_posQC.Rdata")
+load("/pastel/resources/20240409_snRNAseq_AMPAD/pheno4mic_sn.Rdata")
+```
+
+```{r Helper Functions, echo = FALSE}
+createDT <- function(DF, caption="", scrollY=500){
+  data <- DT::datatable(DF, caption=caption,
+    extensions =  'Buttons',
+    options = list( dom = 'Bfrtip', 
+                    buttons = c('copy', 'csv', 'excel', 'pdf', 'print'), 
+                    scrollY = scrollY, scrollX=T, scrollCollapse = T, paging = F,  
+                      columnDefs = list(list(className = 'dt-center', targets = "_all"))
+    )
+  ) 
+   return(data)
+}
+```
+
+```{r load.packages, echo=FALSE, message=FALSE, results='hide', warning=FALSE}
+library(CellChat)
+library(patchwork)
+library(Seurat)
+library(pheatmap)
+library(NMF)
+library(ggalluvial)
+
+options(stringsAsFactors = FALSE)
+```
+
+# Part I: Data input
+CellChat requires two user inputs: one is the gene expression data of cells, and the other is the user assigned cell labels.
+
+All cells from the discovery dataset. 
+```{r input_data, fig.height=6, fig.width=8, eval=FALSE}
+p1 <- DimPlot(seurat_obj_437p, reduction = "umap") + 
+  scale_color_manual(values = c('#377EB8', '#f032e6', '#E7298A', '#f58231', '#3cb44b', '#800000', '#fabebe', '#46f0f0', '#000075', '#B2DF8A', '#1B9E77', '#E41A1C', '#54B0E4', '#A6CEE3','#ffe119', '#A65628', '#e6beff', '#984EA3', '#000075', '#808080', '#ffffff', '#000000')) + 
+  ggtitle("Cell states")
+
+p1
+
+seurat_obj_437p
+
+# Phenotype table 
+correct_barcode <- colnames(seurat_obj_437p[['SCT']])
+rownames(seurat_obj_437p@meta.data) <- correct_barcode
+
+# dim(pheno)
+pheno_filt <- pheno[, c("projid", "age_bl", "age_death", "msex", "apoe_genotype", "apoe_any4", "cogdx", "cogdx_3grp",
+                        "cogdx_3gp", "cogng_demog_slope", "cogng_path_slope", "tangles_sqrt", "amyloid_sqrt", "gpath", 
+                        "tdp_cs_6reg", "ad_dementia_status", "cog_impairment_status")]
+
+projids_seurat <- unique(seurat_obj_437p@meta.data$projid)
+
+# Filter from the pheno_filt table
+pheno_437 <- pheno_filt %>% filter(projid %in% projids_seurat)
+
+# Merge metadata with the Seurat object
+seurat_obj_437p@meta.data$projid <- as.character(seurat_obj_437p@meta.data$projid)
+pheno_437$projid <- as.character(pheno_437$projid)
+seurat_obj_437p@meta.data <- seurat_obj_437p@meta.data %>% left_join(pheno_437, by = "projid")
+rownames(seurat_obj_437p@meta.data) <- correct_barcode # Reassign the correct names after join
+
+Idents(seurat_obj_437p) <- "state"
+# table(Idents(seurat_obj_437p))
+```
+
+## Cellchat object 
+```{r cellchat, eval=FALSE}
+cellchat_437p <- createCellChat(object = seurat_obj_437p, 
+                           group.by = "state",
+                           assay = "SCT") 
+
+cellchat_437p
+```
+
+## L-R interaction database
+CellChatDB is a manually curated database of literature-supported ligand-receptor interactions in human. 
+
+```{r database, eval=FALSE}
+CellChatDB <- CellChatDB.human 
+showDatabaseCategory(CellChatDB)
+
+dim(CellChatDB$interaction)
+message(paste0("Number of interactions: ", dim(CellChatDB$interaction)[1]))
+
+# head(CellChatDB$interaction)
+# head(CellChatDB$geneInfo)
+
+# Show the structure of the database
+dplyr::glimpse(CellChatDB$interaction)
+
+# Use all CellChatDB for cell-cell communication analysis
+CellChatDB.use <- CellChatDB # simply use the default CellChatDB. We want to include the "Non-protein Signaling" as well (metabolic and synaptic signaling). 
+
+# set the used database in the object
+cellchat_437p@DB <- CellChatDB.use
+```
+
+## Preprocessing the data
+Our data was QC before the Cellchat pipeline, as described by Green et al. Nature, 2024. 
+```{r subset, eval=FALSE}
+cellchat_437p <- subsetData(cellchat_437p) # This step is necessary even if using the whole database
+# future::plan("multisession", workers = 4) # do parallel
+cellchat_437p <- identifyOverExpressedGenes(cellchat_437p)
+cellchat_437p <- identifyOverExpressedInteractions(cellchat_437p) # returns LRsign
+cellchat_437p <- smoothData(cellchat_437p, adj = PPI.human) # optional 
+```
+
+# Part II: Inference of cell-cell communication network
+CellChat infers the biologically significant cell-cell communication by assigning each interaction with a probability value and performing a permutation test. CellChat models the probability of cell-cell communication by integrating gene expression with prior known knowledge of the interactions between signaling ligands, receptors and their cofactors using the law of mass action.
+
+The default 'triMean' parameter can be too stringent for this dataset, so we decided to use the 'truncatedMean'.
+```{r comm_cell, eval=FALSE}
+# Compute the communication probability and infer cellular communication network
+cellchat_437p <- computeCommunProb(cellchat_437p, type = "truncatedMean", trim = 0.1) # default = triMean
+
+# Filter out the cell-cell communication if there are only few number of cells in certain cell groups
+cellchat_437p <- filterCommunication(cellchat_437p, min.cells = 10)
+
+# Extract the inferred cellular communication network as a data frame 
+df.net <- subsetCommunication(cellchat_437p) # returns a data frame consisting of all the inferred cell-cell communications at the level of ligands/receptors. Set slot.name = "netP" to access the the inferred communications at the level of signaling pathways
+
+dim(df.net)
+
+write.table(df.net, file = paste0(work_dir, "df_net_allcells.txt"), quote = F, row.names = F, sep = "\t")
+head(df.net)
+```
+
+## Cell-cell comm pathway 
+```{r comm_path, eval=FALSE}
+# Infer the cell-cell communication at a signaling pathway level
+cellchat_437p <- computeCommunProbPathway(cellchat_437p)
+cellchat_437p@netP$pathways
+# cellchat_437p@netP$prob # probabibility values by pathway and state 
+```
+
+## Aggregated cell-cell comm
+Counting the number of links or summarizing the communication probability. 
+```{r agg, fig.width=10, fig.height=6, eval=FALSE}
+# Calculate the aggregated cell-cell communication network
+cellchat_437p <- aggregateNet(cellchat_437p)
+groupSize <- as.numeric(table(cellchat_437p@idents)) # number of cells by state 
+par(mfrow = c(1,2), xpd=TRUE)
+netVisual_circle(cellchat_437p@net$count, vertex.weight = groupSize, weight.scale = T, label.edge= F, title.name = "Number of interactions")
+netVisual_circle(cellchat_437p@net$weight, vertex.weight = groupSize, weight.scale = T, label.edge= F, title.name = "Interaction weights/strength")
+```
+
+### Number of interactions 
+```{r n, eval=FALSE}
+createDT(as.data.frame(cellchat_437p@net$count))
+```
+
+### Interaction weights 
+```{r w, eval=FALSE}
+createDT(as.data.frame(cellchat_437p@net$weight))
+```
+
+### Centrality scores
+```{r cent, eval=FALSE}
+cellchat_437p <- netAnalysis_computeCentrality(cellchat_437p, slot.name = "netP")
+cellchat_437p@netP$centr$SPP1
+```
+
+## Signaling by state 
+We control the parameter edge.weight.max so that we can compare edge weights between different networks.
+```{r sig, fig.width=18, fig.height=20, eval=FALSE}
+mat <- cellchat_437p@net$weight
+par(mfrow = c(6,4), xpd=TRUE)
+for (i in 1:nrow(mat)) {
+  mat2 <- matrix(0, nrow = nrow(mat), ncol = ncol(mat), dimnames = dimnames(mat))
+  mat2[i, ] <- mat[i, ]
+  netVisual_circle(mat2, vertex.weight = groupSize, weight.scale = T, edge.weight.max = max(mat), title.name = rownames(mat)[i])
+}
+```
+
+## Significant LRs 
+These are highly variable ligand-receptor pairs. 
+```{r variab, eval=FALSE}
+createDT(as.data.frame(cellchat_437p@LR$LRsig)) # LRsig comes from the identifyOverExpressedInteractions function
+```
+
+## Save tables 
+```{r save, eval=FALSE}
+# Interações LR com informações de source e target
+# all_interactions_437p <- subsetCommunication(cellchat_437p, slot.name = "net") # same df.net
+
+LRs_437p <- cellchat_437p@net$LRs
+write.table(LRs_437p, file = paste0(work_dir, "LRs_437p_discovery.txt"), quote = F, row.names = F, sep = "\t")
+```
+
+# Part III: visualization 
+
+## Check slots
+Count and weight matrices were calculated for the slot.name = "net". Meaning these values are for the Ligand-receptor level. Pathway names comes from the cellchat DB database. 
+
+```{r count, eval=FALSE}
+message(paste0("Number of unique LRs: "), length(unique(cellchat_437p@net$LRs)))
+message(paste0("Number of unique pathways: "), length(unique(cellchat_437p@netP$pathways)))
+```
+
+## Centrality scores LR slot
+```{r slot, eval=FALSE}
+cellchat_437p <- netAnalysis_computeCentrality(cellchat_437p, slot.name = "net")
+```
+
+## Dominant senders and receivers 
+This scatter plot shows the dominant senders (sources) and receivers (targets) in a 2D space. x-axis and y-axis are respectively the total outgoing or incoming communication probability associated with each cell group. 
+
+### Scatter plot: pathway or LRs
+Slot choice didn't make a difference here because count and weight are for the LRs level. 
+```{r s_path, fig.width=12, fig.height=5, message=FALSE}
+load(paste0(work_dir, "cellchat_437p.Rdata"))
+
+# as.data.frame(cellchat_437p@net$weight)
+p <- netAnalysis_signalingRole_scatter(cellchat_437p,
+                                       xlabel = "Outgoing interaction strength",
+                                       ylabel = "Incoming interaction strength",
+                                       slot.name = "netP",
+                                       title = "Pathway level") 
+
+lr <- netAnalysis_signalingRole_scatter(cellchat_437p,
+                                        xlabel = "Outgoing interaction strength",
+                                        ylabel = "Incoming interaction strength",
+                                        slot.name = "net",
+                                        title = "Ligand-receptor level")
+
+p + lr 
+
+# pdf(file = paste0(work_dir, "scripts/scripts4paper/Fig2_scatter_all_cells.pdf"), width = 5, height = 4)
+# lr 
+# dev.off()
+```
+
+### Heatmap interactions
+```{r hm, fig.width=6, fig.height=5}
+n_interac <- as.matrix(cellchat_437p@net$count) # Number of interactions
+
+p_h <- pheatmap(
+  log1p(n_interac),
+  color = colorRampPalette(c("white", "firebrick"))(10),
+  # color = colorRampPalette(brewer.pal(8, "Blues"))(25),
+  border_color = NA,
+  cluster_rows = TRUE,
+  cluster_cols = TRUE,
+  fontsize_row = 10,
+  fontsize_col = 10,
+  main = "Myeloid cell communication"
+)
+
+p_h 
+```
+
+Measure "count": comparing the number of interactions.
+```{r hm_2, fig.width=7, fig.height=5, warning=FALSE, message=FALSE}
+netVisual_heatmap(cellchat_437p, 
+                  measure = "count",
+                  cluster.rows = T,
+                  cluster.cols = F,
+                  slot.name = "net") 
+
+```
+
+Measure "weight": comparing the total interaction weights (strength).
+```{r hm_3, fig.width=7, fig.height=5, warning=FALSE, message=FALSE}
+netVisual_heatmap(cellchat_437p, 
+                  measure = "weight",
+                  cluster.rows = T,
+                  cluster.cols = F,
+                  slot.name = "net") # L-R pair 
+```
+
+## Identify the major signaling events
+Color bar represents the relative signaling strength of a signaling pathway across cell groups (NB: values are row-scaled). 
+
+The top colored bar plot shows the total signaling strength of a cell group by summarizing all signaling pathways displayed in the heatmap. 
+
+The grey bar plot shows the total signaling strength of a signaling pathway by summarizing all cell groups displayed in the heatmap.
+
+### Pathway level
+```{r path_agg, fig.height=8, fig.width=10, warning=FALSE}
+# all. Cellchat aggregates the outgoing and incoming signaling strength together.
+ht0 <- netAnalysis_signalingRole_heatmap(cellchat_437p, 
+                                         pattern = "all", 
+                                         font.size = 6, 
+                                         slot.name = "netP", # We can do at the LR level as well 
+                                         title = "Outgoing and incoming signaling strength",
+                                         cluster.rows = F, # Some cell subtypes have zero signaling, can't use T here without removing them 
+                                         cluster.cols = F,
+                                         height = 30) 
+
+ht0
+# outgoing
+ht1 <- netAnalysis_signalingRole_heatmap(cellchat_437p, 
+                                         pattern = "outgoing", 
+                                         font.size = 6, 
+                                         slot.name = "netP", 
+                                         # title = "Outgoing signaling strength",
+                                         cluster.rows = F,
+                                         cluster.cols = F,
+                                         height = 15) 
+
+# incoming
+ht2 <- netAnalysis_signalingRole_heatmap(cellchat_437p, 
+                                         pattern = "incoming", 
+                                         font.size = 6, 
+                                         slot.name = "netP",
+                                         # title = "Incoming signaling strength",
+                                         cluster.rows = F,
+                                         cluster.cols = F,
+                                         height = 15) 
+ht1 + ht2
+
+```
+
+## Check pvalues
+### Pvalues for an specific LR pair
+```{r pvalue}
+dim(cellchat_437p@netP$prob) # Probability number for each pathway for each cell state 
+dim(cellchat_437p@net$prob) # Probability number for each LR pair for each cell state
+dim(cellchat_437p@net$pval) # One pvalue for each LR pair for each cell state
+# class(cellchat_437p@net$pval)
+
+lr_names <- dimnames(cellchat_437p@net$pval)[[3]] # Get all LR pair names
+pvalues <- as.data.frame(cellchat_437p@net$pval[, , "APOE_TREM2_TYROBP"]) # Extract p-values # Path = ApoE
+createDT(pvalues)
+
+```
+
+### Chord plot 
+```{r chord, fig.width=5, fig.height=8}
+pathways.show <- c("ApoE")
+netVisual_aggregate(cellchat_437p, 
+                    signaling = pathways.show,
+                    layout = "chord")
+```
+
+### Heatmap 
+```{r hm_path, fig.width=5, fig.height=5}
+netVisual_heatmap(cellchat_437p, 
+                  signaling = pathways.show,
+                  measure = c("count", "weight"),
+                  cluster.rows = F,
+                  cluster.cols = F,
+                  color.heatmap = "Reds")
+```
+
+# Identify global communication patterns
+
+Q: How multiple cell groups and signaling pathways coordinate to function? 
+
+We'll use a pattern recognition method to identify the global microglial communication patterns. The number of patterns is chosen based on the point at which the cophenetic and silhouette values begin to drop sharply (NMF method). 
+
+From the tutorial: "This analysis can be done for outgoing and incoming signaling patterns. Outgoing patterns reveal how the sender cells coordinate with each other as well as how they coordinate with certain signaling pathways to drive communication. Incoming patterns show how the target cells coordinate with each other as well as how they coordinate with certain signaling pathways to respond to incoming signals."
+
+## Select k outgoing
+Infer the number of patterns
+```{r k}
+selectK(cellchat_437p, pattern = "outgoing")
+```
+
+Both cophenetic and silhouette values begin to drop suddenly when the number of outgoing patterns is 4.
+
+### Heatmap 
+```{r hm_nmf, warning=F, fig.height=20, fig.width=10}
+nPatterns = 4
+cellchat_437p <- identifyCommunicationPatterns(cellchat_437p, 
+                                               pattern = "outgoing", 
+                                               k = nPatterns,
+                                               slot.name = "netP",
+                                               heatmap.show = T,
+                                               color.heatmap = "Spectral",
+                                               width = 3,
+                                               height = 18,
+                                               font.size = 8
+                                               )
+```
+
+### River plot {.tabset .tabset-fade .tabset-pills}
+#### cutoff = 0.5 {.tabset .tabset-fade .tabset-pills}
+Mic.12 didn't pass this cutoff.
+```{r river_1, warning=F, fig.height=10, fig.width=10}
+netAnalysis_river(cellchat_437p,
+                  slot.name = "netP",
+                  pattern = "outgoing",
+                  cutoff = 0.5,
+                  font.size = 2.5,
+                  font.size.title = 12)
+```
+
+#### cutoff = 0.4 {.tabset .tabset-fade .tabset-pills}
+Mic.12 is here now. 
+```{r river_2, warning=F, fig.height=10, fig.width=10}
+# pdf(file = paste0(work_dir, "scripts/scripts4paper/Fig2_river_outgoing_all_cells_0.4.pdf"), width = 6, height = 6)
+netAnalysis_river(cellchat_437p,
+                  slot.name = "netP",
+                  pattern = "outgoing",
+                  cutoff = 0.4,
+                  font.size = 1.9, # 2.5
+                  font.size.title = 12)
+# dev.off()
+```
+
+#### cutoff = 0.3 {.tabset .tabset-fade .tabset-pills}
+```{r river_3, warning=F, fig.height=10, fig.width=10}
+netAnalysis_river(cellchat_437p,
+                  slot.name = "netP",
+                  pattern = "outgoing",
+                  cutoff = 0.3,
+                  font.size = 2.5,
+                  font.size.title = 12)
+```
+
+### Dot plot {.tabset .tabset-fade .tabset-pills}
+#### cutoff = NULL {.tabset .tabset-fade .tabset-pills}
+```{r dot1, fig.width=12, fig.height=6}
+netAnalysis_dot(cellchat_437p, 
+                slot.name = "netP",
+                pattern = "outgoing",
+                cutoff = NULL, 
+                color.use = NULL,
+                font.size = 8)
+```
+
+#### cutoff = 1 {.tabset .tabset-fade .tabset-pills}
+```{r dot2, fig.width=12, fig.height=6}
+netAnalysis_dot(cellchat_437p, 
+                slot.name = "netP",
+                pattern = "outgoing",
+                cutoff = 1, 
+                color.use = NULL,
+                font.size = 8)
+```
+
+#### cutoff = 0.9 {.tabset .tabset-fade .tabset-pills}
+```{r dot3, fig.width=12, fig.height=6}
+netAnalysis_dot(cellchat_437p, 
+                slot.name = "netP",
+                pattern = "outgoing",
+                cutoff = 0.9, 
+                color.use = NULL,
+                font.size = 8)
+```
+
+#### cutoff = 0.8 {.tabset .tabset-fade .tabset-pills}
+```{r dot4, fig.width=12, fig.height=6}
+netAnalysis_dot(cellchat_437p, 
+                slot.name = "netP",
+                pattern = "outgoing",
+                cutoff = 0.8, 
+                color.use = NULL,
+                font.size = 8)
+```
+
+#### cutoff = 0.7 {.tabset .tabset-fade .tabset-pills}
+```{r fig.width=12, fig.height=6}
+netAnalysis_dot(cellchat_437p, 
+                slot.name = "netP",
+                pattern = "outgoing",
+                cutoff = 0.7, 
+                color.use = NULL,
+                font.size = 8)
+```
+
+#### cutoff = 0.6 {.tabset .tabset-fade .tabset-pills}
+```{r dot5, fig.width=12, fig.height=6}
+netAnalysis_dot(cellchat_437p, 
+                slot.name = "netP",
+                pattern = "outgoing",
+                cutoff = 0.6, 
+                color.use = NULL,
+                font.size = 8)
+```
+
+#### cutoff = 0.5 {.tabset .tabset-fade .tabset-pills}
+```{r dot6, fig.width=12, fig.height=6}
+netAnalysis_dot(cellchat_437p, 
+                slot.name = "netP",
+                pattern = "outgoing",
+                cutoff = 0.5, 
+                color.use = NULL,
+                font.size = 8)
+```
+
+## Select k incoming
+Infer the number of patterns
+```{r k_i}
+selectK(cellchat_437p, pattern = "incoming")
+```
+
+We considered k=4 here as well.
+
+## Incoming 
+### Heatmap {.tabset .tabset-fade .tabset-pills} 
+NOTE: With k=2 we see monocytes as the major contributor of pattern2 while all the other cells are together. 
+
+With k = 3 we see a pattern for monocytes, one for macrophages, Mic.5, Mic.11 and Mic.16 and a new one for the other cells. 
+
+With k = 4, as defined by the cophenetic and silhouette metrics, we observe a more granular result that separates "true" microglial cells into two groups. We used k = 4 for downstream analysis. 
+
+#### nPatterns = 2 {.tabset .tabset-fade .tabset-pills}
+```{r nmf_i, warning=F, fig.height=15, fig.width=10}
+nPatterns = 2
+cellchat_437p <- identifyCommunicationPatterns(cellchat_437p, 
+                                               pattern = "incoming", 
+                                               k = nPatterns,
+                                               slot.name = "netP",
+                                               heatmap.show = T,
+                                               color.heatmap = "Spectral",
+                                               width = 3,
+                                               height = 18,
+                                               font.size = 8
+                                               )
+```
+
+#### nPatterns = 3 {.tabset .tabset-fade .tabset-pills}
+```{r nmf_i_3, warning=F, fig.height=15, fig.width=10}
+nPatterns = 3
+cellchat_437p <- identifyCommunicationPatterns(cellchat_437p, 
+                                               pattern = "incoming", 
+                                               k = nPatterns,
+                                               slot.name = "netP",
+                                               heatmap.show = T,
+                                               color.heatmap = "Spectral",
+                                               width = 3,
+                                               height = 18,
+                                               font.size = 8
+                                               )
+```
+
+#### nPatterns = 4 {.tabset .tabset-fade .tabset-pills}
+```{r nmf_i_4, warning=F, fig.height=15, fig.width=10}
+nPatterns = 4
+cellchat_437p <- identifyCommunicationPatterns(cellchat_437p, 
+                                               pattern = "incoming", 
+                                               k = nPatterns,
+                                               slot.name = "netP",
+                                               heatmap.show = T,
+                                               color.heatmap = "Spectral",
+                                               width = 3,
+                                               height = 18,
+                                               font.size = 8
+                                               )
+```
+
+### River plot {.tabset .tabset-fade .tabset-pills}
+#### cutoff = 0.5 {.tabset .tabset-fade .tabset-pills}
+Mic.1 and Mic.13 didn't pass this cutoff.
+```{r, warning=F, fig.height=10, fig.width=10}
+netAnalysis_river(cellchat_437p,
+                  slot.name = "netP",
+                  pattern = "incoming",
+                  cutoff = 0.5,
+                  font.size = 2.5,
+                  font.size.title = 12)
+```
+
+#### cutoff = 0.4 {.tabset .tabset-fade .tabset-pills}
+Mic.1 is here now. 
+```{r, nmf_again, warning=F, fig.height=10, fig.width=10}
+# pdf(file = paste0(work_dir, "scripts/scripts4paper/Fig2_river_incoming_all_cells_0.4.pdf"), width = 6, height = 6)
+netAnalysis_river(cellchat_437p,
+                  slot.name = "netP",
+                  pattern = "incoming",
+                  cutoff = 0.4,
+                  font.size = 1.9, # 2.5
+                  font.size.title = 12)
+# dev.off()
+```
+
+#### cutoff = 0.3 {.tabset .tabset-fade .tabset-pills}
+No Mic.13
+```{r river_i, warning=F, fig.height=10, fig.width=10}
+netAnalysis_river(cellchat_437p,
+                  slot.name = "netP",
+                  pattern = "incoming",
+                  cutoff = 0.3,
+                  font.size = 2.5,
+                  font.size.title = 12)
+```
+
+#### cutoff = 0.2 {.tabset .tabset-fade .tabset-pills}
+Mic.1 and Mic.13 are here now. 
+```{r river_i_0.2, warning=F, fig.height=10, fig.width=10}
+netAnalysis_river(cellchat_437p,
+                  slot.name = "netP",
+                  pattern = "incoming",
+                  cutoff = 0.2,
+                  font.size = 2.5,
+                  font.size.title = 12)
+```
+
+### Dot plot {.tabset .tabset-fade .tabset-pills}
+#### cutoff = NULL {.tabset .tabset-fade .tabset-pills}
+```{r river_i_null, fig.width=12, fig.height=6}
+netAnalysis_dot(cellchat_437p, 
+                slot.name = "netP",
+                pattern = "incoming",
+                cutoff = NULL, 
+                color.use = NULL,
+                font.size = 8)
+```
+
+#### cutoff = 1 {.tabset .tabset-fade .tabset-pills}
+```{r river_i_1, fig.width=12, fig.height=6}
+netAnalysis_dot(cellchat_437p, 
+                slot.name = "netP",
+                pattern = "incoming",
+                cutoff = 1, 
+                color.use = NULL,
+                font.size = 8)
+```
+
+#### cutoff = 0.9 {.tabset .tabset-fade .tabset-pills}
+```{r river_i_0.9, fig.width=12, fig.height=6}
+netAnalysis_dot(cellchat_437p, 
+                slot.name = "netP",
+                pattern = "incoming",
+                cutoff = 0.9, 
+                color.use = NULL,
+                font.size = 8)
+```
+
+#### cutoff = 0.8 {.tabset .tabset-fade .tabset-pills}
+```{r river_i_0.8, fig.width=12, fig.height=6}
+netAnalysis_dot(cellchat_437p, 
+                slot.name = "netP",
+                pattern = "incoming",
+                cutoff = 0.8, 
+                color.use = NULL,
+                font.size = 8)
+```
+
+#### cutoff = 0.7 {.tabset .tabset-fade .tabset-pills}
+```{r river_i_0.7, fig.width=12, fig.height=6}
+netAnalysis_dot(cellchat_437p, 
+                slot.name = "netP",
+                pattern = "incoming",
+                cutoff = 0.7, 
+                color.use = NULL,
+                font.size = 8)
+```
+
+#### cutoff = 0.6 {.tabset .tabset-fade .tabset-pills}
+```{r river_i_0.6, fig.width=12, fig.height=6}
+netAnalysis_dot(cellchat_437p, 
+                slot.name = "netP",
+                pattern = "incoming",
+                cutoff = 0.6, 
+                color.use = NULL,
+                font.size = 8)
+```
+
+#### cutoff = 0.5 {.tabset .tabset-fade .tabset-pills}
+```{r river_i_0.5, fig.width=12, fig.height=6}
+netAnalysis_dot(cellchat_437p, 
+                slot.name = "netP",
+                pattern = "incoming",
+                cutoff = 0.5, 
+                color.use = NULL,
+                font.size = 8)
+```
+
+## Manifold and classification
+Classification learning analysis of signaling networks.Cellchat is able to quantify the similarity between all significant signaling pathways and then group them based on their cellular communication network similarity. 
+
+### Functional similarity
+```{r uwot, fig.width=10, fig.height=8, warning=FALSE}
+cellchat_437p <- computeNetSimilarity(cellchat_437p, type = "functional")
+cellchat_437p <- netEmbedding(cellchat_437p, type = "functional", umap.method = "uwot")
+#> Manifold learning of the signaling networks for a single dataset
+cellchat_437p <- netClustering(cellchat_437p, type = "functional")
+#> Classification learning of the signaling networks for a single dataset
+# Visualization in 2D-space
+netVisual_embedding(cellchat_437p, type = "functional", label.size = 3.5)
+```
+
+# Save object 
+```{r save_cellchat}
+# saveRDS(cellchat_437p, file = paste0(work_dir, "cellchat_437p.Rdata"))
+save(cellchat_437p, file = paste0(work_dir, "cellchat_437p.Rdata"))
+```
+
+# Session info
+```{r}
+sessionInfo()
+```
+

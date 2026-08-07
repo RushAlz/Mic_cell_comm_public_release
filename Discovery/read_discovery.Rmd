@@ -1,0 +1,347 @@
+---
+title: "Cell communication analysis"
+subtitle: "Focused on myeloid cells"
+author:  |
+ | Loren dos Santos 
+ | Federal University of Parana 
+ | Curitiba, PR, Brazil 
+ |
+ | Katia Lopes 
+ | Rush Alzheimer’s Disease Center
+ | Chicago, IL, USA
+date: "`r Sys.Date()`"
+output: 
+ rmarkdown::html_document:
+   theme: united
+   highlight: tango
+   code_folding: hide
+   toc: true
+   toc_float: true
+   df_print: paged
+   smooth_scroll: true
+   number_sections: false
+   self_contained: true  
+---
+
+```{r clean.variables, echo=FALSE}
+#This command clean all variables. BE CAREFULL!!! 
+rm(list = setdiff(ls(), lsf.str()))
+
+work_dir = "/pastel/Github_scripts/cell_comm_mic/discovery/"
+load("/pastel/projects/LR_Loren/scripts_450samples/check_qc_batch/mic_seurat_obj_437p_posQC.Rdata")
+load("/pastel/resources/20240409_snRNAseq_AMPAD/pheno4mic_sn.Rdata")
+```
+
+```{r load.packages, echo=FALSE, message=FALSE, results='hide', warning=FALSE}
+library(Seurat)
+library(ggplot2)
+library(tidyverse)
+library(knitr)
+library(kableExtra)
+```
+
+# Discovery dataset 
+```{r fig.height=6, fig.width=8}
+p1 <- DimPlot(seurat_obj_437p, reduction = "umap") + 
+  scale_color_manual(values = c('#377EB8', '#f032e6', '#E7298A', '#f58231', '#3cb44b', '#800000', '#fabebe', '#46f0f0', '#000075', '#B2DF8A', '#1B9E77', '#E41A1C', '#54B0E4', '#A6CEE3','#ffe119', '#A65628', '#e6beff', '#984EA3', '#000075', '#808080', '#ffffff', '#000000')) + 
+  ggtitle("Cell states")
+
+p1
+```
+
+# Summary  
+```{r}
+seurat_obj_437p
+```
+
+# Number of cells
+## by state
+```{r}
+# as.data.frame(table(seurat_obj_437p@meta.data$state))
+Idents(seurat_obj_437p) <- "state"
+
+seurat_obj_437p@meta.data %>%
+  count(state) %>%
+  arrange(desc(n)) %>%
+  kable(
+    col.names = c("State", "Number of cells"),
+    format = "html"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = FALSE
+  )
+```
+
+
+```{r}
+# Phenotype table 
+correct_barcode <- colnames(seurat_obj_437p[['SCT']])
+rownames(seurat_obj_437p@meta.data) <- correct_barcode
+
+# dim(pheno)
+pheno_filt <- pheno[, c("projid", "age_bl", "age_death", "msex", "apoe_genotype", "apoe_any4", "cogdx", "cogdx_3grp",
+                        "cogdx_3gp", "cogng_demog_slope", "cogng_path_slope", "tangles_sqrt", "amyloid_sqrt", "gpath", 
+                        "tdp_cs_6reg", "ad_dementia_status", "cog_impairment_status", "ad_reagan")]
+
+projids_seurat <- unique(seurat_obj_437p@meta.data$projid)
+
+# Filter from the pheno_filt table
+pheno_437 <- pheno_filt %>% filter(projid %in% projids_seurat)
+
+# Merge metadata with the Seurat object
+seurat_obj_437p@meta.data$projid <- as.character(seurat_obj_437p@meta.data$projid)
+pheno_437$projid <- as.character(pheno_437$projid)
+seurat_obj_437p@meta.data <- seurat_obj_437p@meta.data %>% left_join(pheno_437, by = "projid")
+rownames(seurat_obj_437p@meta.data) <- correct_barcode # Reassign the correct names after join
+
+```
+
+## by clinical diagnosis
+
+```{r}
+# table(seurat_obj_437p@meta.data$cogdx_3grp, useNA = "always")
+seurat_obj_437p@meta.data$cogdx_3grp[seurat_obj_437p@meta.data$cogdx_3grp == 0] <- "NCI" # Non cognitive impairment - control
+seurat_obj_437p@meta.data$cogdx_3grp[seurat_obj_437p@meta.data$cogdx_3grp == 1] <- "MCI" # Mild cognitive impairment 
+seurat_obj_437p@meta.data$cogdx_3grp[seurat_obj_437p@meta.data$cogdx_3grp == 2] <- "AD" 
+seurat_obj_437p@meta.data$cogdx_3grp <- as.factor(seurat_obj_437p@meta.data$cogdx_3grp)
+# class(seurat_obj_437p@meta.data$cogdx_3grp)
+
+seurat_obj_437p@meta.data %>%
+  count(cogdx_3grp) %>%
+  arrange(desc(n)) %>%
+  mutate(
+    Percent = round(100 * n / sum(n), 1)
+  ) %>%
+  kable(
+    col.names = c("Cognitive diagnosis", 
+                  "Number of cells", 
+                  "Percent (%)"),
+    format = "html"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = FALSE
+  )
+
+```
+
+```{r}
+# with(seurat_obj_437p@meta.data, table(state, cogdx_3grp))
+
+seurat_obj_437p@meta.data %>%
+  count(state, cogdx_3grp) %>%
+  mutate(
+    Percent = round(100 * n / sum(n), 1)
+  ) %>%
+  arrange(state, desc(n)) %>%
+  kable(
+    col.names = c("State",
+                  "Cognitive diagnosis",
+                  "Number of cells",
+                  "Percent of all cells (%)"),
+    format = "html"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = FALSE
+  )
+```
+
+## by pathological diagnosis
+```{r}
+seurat_obj_437p@meta.data$ad_reagan[seurat_obj_437p@meta.data$ad_reagan == TRUE] <- "AD" 
+seurat_obj_437p@meta.data$ad_reagan[seurat_obj_437p@meta.data$ad_reagan == FALSE] <- "CT" 
+seurat_obj_437p@meta.data$ad_reagan <- as.factor(seurat_obj_437p@meta.data$ad_reagan)
+
+seurat_obj_437p@meta.data %>%
+  count(ad_reagan) %>%
+  arrange(desc(n)) %>%
+  mutate(
+    Percent = round(100 * n / sum(n), 1)
+  ) %>%
+  kable(
+    col.names = c("Pathological diagnosis", 
+                  "Number of cells", 
+                  "Percent (%)"),
+    format = "html"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = FALSE
+  )
+```
+
+```{r}
+seurat_obj_437p@meta.data %>%
+  count(state, ad_reagan) %>%
+  mutate(
+    Percent = round(100 * n / sum(n), 1)
+  ) %>%
+  arrange(state, desc(n)) %>%
+  kable(
+    col.names = c("State",
+                  "Pathological diagnosis",
+                  "Number of cells",
+                  "Percent of all cells (%)"),
+    format = "html"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = FALSE
+  )
+```
+
+## by sex 
+```{r}
+seurat_obj_437p@meta.data <- seurat_obj_437p@meta.data %>%
+  mutate(
+    msex = factor(
+      msex,
+      levels = c(0, 1),
+      labels = c("Female", "Male")
+    )
+  )
+
+seurat_obj_437p@meta.data %>%
+  count(msex) %>%
+  arrange(desc(n)) %>%
+  mutate(Percent = round(100 * n / sum(n), 1)) %>%
+  kable(
+    col.names = c("Sex", "Number of cells", "Percent (%)"),
+    format = "html"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = FALSE
+  )
+
+# table(seurat_obj_437p@meta.data$msex, useNA = "ifany")
+
+```
+
+```{r}
+# with(seurat_obj_437p@meta.data, table(state, msex))
+seurat_obj_437p@meta.data$state <- as.factor(seurat_obj_437p@meta.data$state)
+
+# seurat_obj_437p@meta.data %>%
+#   count(state, msex) %>%
+#   group_by(state) %>%
+#   summarise(total = sum(n))
+
+seurat_obj_437p@meta.data %>%
+  count(state, msex) %>%
+  group_by(state) %>%
+  mutate(
+    Percent = round(100 * n / sum(n), 1)
+  ) %>%
+  ungroup() %>%
+  arrange(state, msex) %>%
+  kable(
+    col.names = c("State", "Sex", "Number of cells", "Percent within state (%)"),
+    format = "html"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = FALSE
+  )
+```
+
+# N participants 
+## by sex 
+```{r}
+length(unique(seurat_obj_437p@meta.data$projid))
+
+seurat_obj_437p@meta.data %>%
+  select(projid, msex) %>%
+  distinct() %>%
+  count(msex) %>%
+  mutate(
+    percent = 100 * n / sum(n)
+  )
+```
+
+## by clinical diagnosis
+```{r}
+seurat_obj_437p@meta.data %>%
+  select(projid, cogdx_3grp) %>%
+  distinct() %>%          # one row per participant
+  count(cogdx_3grp) %>%
+  mutate(
+    percent = 100 * n / sum(n)
+  )
+```
+
+## by pathological diagnosis
+```{r}
+seurat_obj_437p@meta.data %>%
+  select(projid, ad_reagan) %>%
+  distinct() %>%          # one row per participant
+  count(ad_reagan) %>%
+  mutate(
+    percent = 100 * n / sum(n)
+  )
+```
+
+## N participants by state 
+```{r}
+# seurat_obj_437p@meta.data %>%
+#   select(projid, state) %>%
+#   distinct() %>%        
+#   count(state)
+
+seurat_obj_437p@meta.data %>%
+  select(projid, state) %>%
+  distinct() %>%
+  count(state) %>%
+  mutate(
+    percent = 100 * n / sum(n)
+  ) %>%
+  arrange(state) %>%
+  kable(
+    col.names = c("State", "Number of participants", "Percentage (%)"),
+    format = "html",
+    digits = 1
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = FALSE
+  )
+
+```
+
+# Number of genes 
+## by state
+```{r}
+detected_genes_by_state <- seurat_obj_437p@meta.data %>%
+  group_by(state) %>%
+  summarise(
+    n_cells = n(),
+    mean_detected_genes = mean(nFeature_SCT),
+    median_detected_genes = median(nFeature_SCT),
+    sd_detected_genes = sd(nFeature_SCT),
+    min_detected_genes = min(nFeature_SCT),
+    max_detected_genes = max(nFeature_SCT)
+  ) %>%
+  arrange(desc(mean_detected_genes))
+
+detected_genes_by_state %>%
+  kable(
+    format = "html",
+    digits = 2
+    # caption = "Number of detected genes by microglial state"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = FALSE
+  )
+
+# write.table(detected_genes_by_state, file = paste0(work_dir, "detected_genes_by_state.txt"), sep = "\t", quote = F, row.names = F)
+```
+
+
+# Session info
+```{r}
+sessionInfo()
+```
+

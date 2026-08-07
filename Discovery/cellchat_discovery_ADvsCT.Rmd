@@ -1,0 +1,382 @@
+---
+title: "Myeloid cell–cell communication analysis"
+subtitle: "Cellchat pipeline for comparison"
+author:  |
+ | Loren dos Santos 
+ | Federal University of Parana 
+ | Curitiba, PR, Brazil 
+ |
+ | Katia Lopes 
+ | Rush Alzheimer’s Disease Center
+ | Chicago, IL, USA
+date: "`r Sys.Date()`"
+output: 
+ rmarkdown::html_document:
+   theme: united
+   highlight: tango
+   code_folding: hide
+   toc: true
+   toc_float: true
+   df_print: paged
+   smooth_scroll: true
+   number_sections: false
+   self_contained: true  
+---
+
+```{r clean.variables, echo=FALSE}
+#This command clean all variables. BE CAREFULL!!! 
+rm(list = setdiff(ls(), lsf.str()))
+
+work_dir = "/pastel/Github_scripts/cell_comm_mic/discovery/"
+# load("/pastel/resources/20240409_snRNAseq_AMPAD/pheno4mic_sn.Rdata")
+```
+
+```{r Helper Functions, echo = FALSE}
+createDT <- function(DF, caption="", scrollY=500){
+  data <- DT::datatable(DF, caption=caption,
+    extensions =  'Buttons',
+    options = list( dom = 'Bfrtip', 
+                    buttons = c('copy', 'csv', 'excel', 'pdf', 'print'), 
+                    scrollY = scrollY, scrollX=T, scrollCollapse = T, paging = F,  
+                      columnDefs = list(list(className = 'dt-center', targets = "_all"))
+    )
+  ) 
+   return(data)
+}
+```
+
+```{r load.packages, echo=FALSE, message=FALSE, results='hide', warning=FALSE}
+# https://htmlpreview.github.io/?https://github.com/jinworks/CellChat/blob/master/tutorial/Comparison_analysis_of_multiple_datasets.html
+library(CellChat)
+library(patchwork)
+library(ggplot2)
+library(ComplexHeatmap)
+
+options(stringsAsFactors = FALSE)
+```
+
+# Load files 
+
+"Users need to first run CellChat on each dataset separately and then merge different CellChat objects together." 
+```{r merge}
+# v CellChat_2.1.2 
+load(paste0(work_dir, "cellchat_CT.Rdata")) # 30126 cells
+load(paste0(work_dir, "cellchat_AD.Rdata")) # 53938 cells
+
+object.list <- list(CT = cellchat_CT, AD = cellchat_AD) # dataset1 = CT, dataset2 = AD
+
+cellchat <- mergeCellChat(object.list, 
+                          add.names = names(object.list), 
+                          merge.data = F, # only merges the data of signaling genes
+                          cell.prefix = F) # Default = F 
+cellchat 
+```
+
+# Part I: Identify altered interactions 
+
+Some questions:
+
+Whether the cell-cell communication is enhanced or not
+
+The interaction between which cell types is significantly changed
+
+How the major sources and targets change from one condition to another
+
+## Barplot: n interactions and strength 
+```{r barplot, fig.width=5, fig.height=3}
+# load(paste0(work_dir, "cellchat_merged_AD_CT.RData"))
+cols <- c(
+  AD = "#D55E00",    
+  CT = "#0072B2"      
+)
+
+gg1 <- compareInteractions(cellchat, show.legend = F, group = c("CT", "AD"), measure = "count", color.use = cols)
+gg2 <- compareInteractions(cellchat, show.legend = F, group = c("CT", "AD"), measure = "weight", color.use = cols)
+
+# count_CT <- sum(cellchat@net$CT$count)
+# count_AD <- sum(cellchat@net$AD$count) 
+
+# pdf(file = paste0(work_dir, "scripts/scripts4paper/Fig3_barplot_n.pdf"), width = 6, height = 4)
+gg1 + gg2
+# dev.off()
+```
+
+## Circle plot 
+
+Red(or blue) colored edges represent increased (or decreased) signaling in the second dataset compared to the first one.
+
+Our 2nd dataset = **AD** 
+```{r circle, fig.height=5, fig.width=10}
+par(mfrow = c(1,2), xpd=T)
+netVisual_diffInteraction(cellchat, 
+                          weight.scale = T, 
+                          measure = "count",
+                          comparison = c("CT", "AD"))
+netVisual_diffInteraction(cellchat, weight.scale = T, measure = "weight")
+```
+
+## Heatmap 
+
+The top colored bar plot represents the sum of each column of the absolute values displayed in the heatmap (incoming signaling). The right colored bar plot represents the sum of each row of the absolute values (outgoing signaling). Therefore, the bar height indicates the degree of change in terms of the number of interactions or interaction strength between the two conditions. In the colorbar, red represents increased signaling in the second dataset compared to the first one.
+
+```{r h, fig.height=5, fig.width=11}
+h1 <- netVisual_heatmap(cellchat, measure = "count")
+h2 <- netVisual_heatmap(cellchat, measure = "weight")
+
+h1 + h2
+
+# pdf(file = paste0(work_dir, "scripts/scripts4paper/Fig3_hm_interactions.pdf"), width = 6, height = 4)
+# h1
+# dev.off()
+# 
+# pdf(file = paste0(work_dir, "scripts/scripts4paper/Fig3_hm_strength.pdf"), width = 6, height = 4)
+# h2
+# dev.off()
+```
+
+## Circle plot separated diagnosis
+```{r sep, fig.width=12, fig.height=6}
+weight.max <- getMaxWeight(object.list, attribute = c("idents","count"))
+par(mfrow = c(1,2), xpd=TRUE)
+
+for (i in 1:length(object.list)) {
+  netVisual_circle(object.list[[i]]@net$count, 
+                   weight.scale = T, 
+                   label.edge= F, 
+                   edge.weight.max = weight.max[2], 
+                   edge.width.max = 12, 
+                   title.name = paste0("Number of interactions - ", names(object.list)[i]))
+}
+```
+## Coarse cell types
+
+Show the number of interactions between any two cell types in each dataset.
+```{r coarse, fig.width=10, fig.height=5}
+group.cellType <- c(rep("Mic.8", 4), rep("Mic.11", 4), rep("Mic.15", 4))
+group.cellType <- factor(group.cellType, levels = c("Mic.8", "Mic.11", "Mic.15"))
+object.list <- lapply(object.list, function(x) {mergeInteractions(x, group.cellType)})
+cellchat <- mergeCellChat(object.list, add.names = names(object.list))
+
+weight.max <- getMaxWeight(object.list, slot.name = c("idents", "net", "net"), attribute = c("idents","count", "count.merged"))
+
+par(mfrow = c(1,2), xpd=TRUE)
+for (i in 1:length(object.list)) {
+  netVisual_circle(object.list[[i]]@net$count.merged, weight.scale = T, label.edge= T, edge.weight.max = weight.max[3], edge.width.max = 12, title.name = paste0("Number of interactions - ", names(object.list)[i]))
+}
+
+```
+
+## Communication in 2D 
+### Changes in sending or receiving signals
+```{r 2d, fig.height=4, fig.width=10}
+# load(paste0(work_dir, "cellchat_object.list_AD_CT.RData"))
+num.link <- sapply(object.list, function(x) {rowSums(x@net$count) + colSums(x@net$count)-diag(x@net$count)})
+createDT(as.data.frame(num.link))
+
+weight.MinMax <- c(min(num.link), max(num.link)) # control the dot size in the different datasets
+
+gg <- list()
+for (i in 1:length(object.list)) {
+  gg[[i]] <- netAnalysis_signalingRole_scatter(object.list[[i]], title = names(object.list)[i], weight.MinMax = weight.MinMax)
+}
+
+# pdf(file = paste0(work_dir, "scripts/scripts4paper/Fig3_scatter_inc_out.pdf"), width = 10, height = 4)
+patchwork::wrap_plots(plots = gg)
+# dev.off()
+```
+
+# Part II: altered signaling 
+```{r fig.height=10, fig.width=15}
+cellchat <- computeNetSimilarityPairwise(cellchat, type = "functional")
+cellchat <- netEmbedding(cellchat, type = "functional", umap.method = "uwot")
+
+# Manifold learning of the signaling networks for datasets 1 2
+cellchat <- netClustering(cellchat, type = "functional")
+
+# Classification learning of the signaling networks for datasets 1 2
+netVisual_embeddingPairwise(cellchat, type = "functional", label.size = 3.5)
+```
+
+## Compute pathway distance
+We only compute the distance of overlapped signaling pathways between two datasets. Those signaling pathways that are only identified in one dataset are not considered here.
+
+Based on their Euclidean distance in the shared two-dimensions space. 
+```{r rank, fig.height=10, fig.width=8}
+rankSimilarity(cellchat, 
+               type = "functional",
+               slot.name = "netP",
+               bar.w = NULL)
+```
+
+## Identify altered signaling
+### Stacked barplot
+
+Information flow for each signaling pathway is defined by the sum of communication probability among all pairs of cell groups in the inferred network (i.e., the total weights in the network).
+```{r sb, fig.height=12, fig.width=10}
+sb1 <- rankNet(cellchat, 
+               mode = "comparison", 
+               measure = "weight", 
+               sources.use = NULL, 
+               targets.use = NULL, 
+               stacked = T, 
+               do.stat = TRUE, # whether do a Wilcoxon test
+               color.use = cols,
+               cutoff.pvalue = 0.05)
+
+
+sb2 <- rankNet(cellchat, 
+               mode = "comparison", 
+               measure = "weight", 
+               sources.use = NULL, 
+               targets.use = NULL, 
+               stacked = F, 
+               do.stat = TRUE, 
+               color.use = cols,
+               cutoff.pvalue = 0.05)
+
+sb1 + sb2
+
+# cellchat@net$AD$weight
+```
+
+### Signal role hm: outgoing 
+Colobar represents the relative signaling strength of a signaling pathway across cell groups (Note that values are row-scaled). The top colored bar plot shows the total signaling strength of a cell group by summarizing all signaling pathways displayed in the heatmap. The right grey bar plot shows the total signaling strength of a signaling pathway by summarizing all cell groups displayed in the heatmap.
+```{r htm_netp, fig.height=12, fig.width=10}
+i = 1
+# combining all the identified signaling pathways from different datasets 
+pathway.union <- union(object.list[[i]]@netP$pathways, object.list[[i+1]]@netP$pathways)
+ht1 = netAnalysis_signalingRole_heatmap(object.list[[i]], 
+                                        pattern = "outgoing", 
+                                        signaling = pathway.union, 
+                                        title = names(object.list)[i], 
+                                        width = 6, 
+                                        height = 18)
+
+ht2 = netAnalysis_signalingRole_heatmap(object.list[[i+1]], 
+                                        pattern = "outgoing", 
+                                        signaling = pathway.union, 
+                                        title = names(object.list)[i+1], 
+                                        width = 6, 
+                                        height = 18)
+
+draw(ht1 + ht2, ht_gap = unit(0.5, "cm"))
+```
+
+```{r htm_netp2, fig.height=12, fig.width=10}
+i = 1
+# combining all the identified signaling pathways from different datasets 
+pathway.union <- union(object.list[[i]]@netP$pathways, object.list[[i+1]]@netP$pathways)
+ht1 = netAnalysis_signalingRole_heatmap(object.list[[i]], 
+                                        pattern = "incoming", 
+                                        signaling = pathway.union, 
+                                        title = names(object.list)[i], 
+                                        width = 6, 
+                                        height = 18)
+
+ht2 = netAnalysis_signalingRole_heatmap(object.list[[i+1]], 
+                                        pattern = "incoming", 
+                                        signaling = pathway.union, 
+                                        title = names(object.list)[i+1], 
+                                        width = 6, 
+                                        height = 18)
+
+draw(ht1 + ht2, ht_gap = unit(0.5, "cm"))
+```
+
+# Part III: up and down regulated 
+## Mic.8 vs all 
+Compare the communication probabilities mediated by L-R pairs from certain cell groups to other cell groups. 
+```{r bub, fig.height=30, fig.width=10}
+levels(cellchat@idents[[1]])
+
+netVisual_bubble(cellchat, 
+                 sources.use = c("Mic.8"), 
+                 targets.use = NULL,  
+                 comparison = c(1, 2), 
+                 angle.x = 45)
+```
+
+## Mic.8 vs Mic.12-16
+```{r bub2, fig.height=30, fig.width=6}
+netVisual_bubble(cellchat, 
+                 sources.use = c("Mic.8"), 
+                 targets.use = c(5:9),  
+                 comparison = c(1, 2), 
+                 angle.x = 45)
+```
+
+## Up and down genes in AD 
+```{r}
+# define a positive dataset
+pos.dataset = "AD"
+features.name = paste0(pos.dataset, ".merged")
+
+# perform differential expression analysis 
+cellchat <- identifyOverExpressedGenes(cellchat, 
+                                       group.dataset = "datasets", 
+                                       pos.dataset = pos.dataset, 
+                                       features.name = features.name, 
+                                       only.pos = FALSE, 
+                                       thresh.pc = 0.1, 
+                                       thresh.fc = 0.05,
+                                       thresh.p = 0.05, 
+                                       do.DE = T,
+                                       group.DE.combined = FALSE) 
+
+# map the results of differential expression analysis onto the inferred cell-cell communications 
+net <- netMappingDEG(cellchat, 
+                     features.name = features.name, 
+                     variable.all = TRUE)
+
+net.up <- subsetCommunication(cellchat, 
+                              net = net, 
+                              datasets = pos.dataset,
+                              ligand.logFC = 0.05, 
+                              receptor.logFC = NULL)
+
+net.down <- subsetCommunication(cellchat, 
+                                net = net, 
+                                datasets = pos.dataset,
+                                ligand.logFC = -0.05, 
+                                receptor.logFC = NULL)
+
+gene.up <- extractGeneSubsetFromPair(net.up, cellchat)
+gene.up
+
+gene.down <- extractGeneSubsetFromPair(net.down, cellchat)
+gene.down
+```
+
+```{r up_chord, fig.height=5, fig.width=5}
+# levels(cellchat@idents[[1]])
+
+netVisual_chord_gene(object.list[[2]], 
+                     sources.use = c("Mic.8"), 
+                     targets.use = c("Mic.11", "Mic.12", "Mic.13"), 
+                     slot.name = 'net', 
+                     net = net.up, 
+                     lab.cex = 0.8, 
+                     small.gap = 3.5, 
+                     title.name = paste0("Up-regulated signaling in ", names(object.list)[2]))
+
+```
+
+## Enriched signaling 
+Example for APOE, APP outgoing. 
+```{r}
+df <- findEnrichedSignaling(object.list[[2]], # 2 = AD
+                            features = c("APOE", "APP"), 
+                            idents = NULL, 
+                            pattern ="outgoing",
+                            thresh = 0.05)
+
+createDT(df)
+```
+
+# Save the objects 
+```{r}
+# export the merged CellChat object and the list of the two separate objects 
+save(object.list, file = paste0(work_dir, "cellchat_object.list_AD_CT.RData"))
+save(cellchat, file = paste0(work_dir, "cellchat_merged_AD_CT.RData")) 
+```
+
