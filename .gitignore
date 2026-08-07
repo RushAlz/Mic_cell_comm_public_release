@@ -10,7 +10,6 @@
 *.tiff
 *.gz
 *.mat
-*.png
 *.m
 *.csv
 *.rtf
