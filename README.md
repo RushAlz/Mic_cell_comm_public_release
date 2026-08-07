@@ -3,7 +3,7 @@
 > This repository includes code and plots. Exploratory analysis and intermediate processing files are too large for this repository.
 
 <p align="center">
-<img src="https://github.com/RushAlz/Mic_cell_comm_public_release/brain_puzzle.png">
+<img src="brain_puzzle.png" alt="Brain puzzle">
 </p>
 
 **Figure**: Piecing together the myeloid cellular communication puzzle in the dorsolateral prefrontal cortex. Figure created by Loren Santos with biorender.
