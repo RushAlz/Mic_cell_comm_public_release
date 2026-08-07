@@ -3,7 +3,7 @@
 > This repository includes code and plots. Exploratory analysis and intermediate processing files are too large for this repository.
 
 <p align="center">
-<img src="brain_puzzle.png">
+<img src="brain_puzzle.png" width="600">
 </p>
 
 **Figure**: Piecing together the myeloid cellular communication puzzle in the dorsolateral prefrontal cortex. Figure created by Loren Santos with biorender.
