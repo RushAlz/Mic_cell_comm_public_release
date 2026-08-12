@@ -1,0 +1,268 @@
+---
+title: "Myeloid cell–cell communication analysis (rep)"
+subtitle: "Cellchat by donor (replication MIT)"
+author:  |
+ | Loren dos Santos 
+ | Federal University of Parana 
+ | Curitiba, PR, Brazil 
+ |
+ | Katia Lopes 
+ | Rush Alzheimer’s Disease Center
+ | Chicago, IL, USA
+ |
+ | Ricardo Vialle
+ | Rush Alzheimer’s Disease Center
+ | Chicago, IL, USA
+date: "`r Sys.Date()`"
+output: 
+ rmarkdown::html_document:
+   theme: united
+   highlight: tango
+   code_folding: hide
+   toc: true
+   toc_float: true
+   df_print: paged
+   smooth_scroll: true
+   number_sections: false
+   self_contained: true  
+---
+
+```{r clean.variables, echo=FALSE}
+#This command clean all variables. BE CAREFULL!!! 
+rm(list = setdiff(ls(), lsf.str()))
+gc()
+
+# Dot not show warnings in the knitted document
+knitr::opts_chunk$set(warning = FALSE, message = FALSE)
+
+work_dir = "/pastel/Github_scripts/cell_comm_mic/"
+resources_dir = "/pastel/resources/" 
+```
+
+```{css zoom-lib-src, echo = FALSE, eval=F}
+script src = "https://ajax.googleapis.com/ajax/libs/jquery/3.4.1/jquery.min.js"
+```
+
+```{js zoom-jquery, echo = FALSE}
+ $(document).ready(function() {
+    $('body').prepend('<div class=\"zoomDiv\"><img src=\"\" class=\"zoomImg\"></div>');
+    // onClick function for all plots (img's)
+    $('img:not(.zoomImg)').click(function() {
+      $('.zoomImg').attr('src', $(this).attr('src')).css({width: '100%'});
+      $('.zoomDiv').css({opacity: '1', width: 'auto', border: '1px solid white', borderRadius: '5px', position: 'fixed', top: '50%', left: '50%', marginRight: '-50%', transform: 'translate(-50%, -50%)', boxShadow: '0px 0px 50px #888888', zIndex: '50', overflow: 'auto', maxHeight: '100%'});
+    });
+    // onClick function for zoomImg
+    $('img.zoomImg').click(function() {
+      $('.zoomDiv').css({opacity: '0', width: '0%'}); 
+    });
+  });
+```
+
+```{r load.packages, echo=FALSE, message=FALSE, results='hide', warning=FALSE}
+library(CellChat)
+library(Seurat)
+library(pheatmap)
+library(tidyverse)
+library(data.table)
+library(purrr)
+
+options(stringsAsFactors = FALSE)
+```
+
+# Data input
+CellChat was used to analyze cell–cell communication in myeloid cells from each donor in the MIT dataset.
+
+```{r input_data, fig.height=6, fig.width=8, eval=T}
+dir_by_donor = "/pastel/projects/LR_Loren/replication/cellchat_by_donor_MIT2filt/"
+
+# cellchat_objs = list.files(dir_by_donor, pattern = "^cellchat_.*\\.RDS$", full.names = TRUE)
+# df.net_files = list.files(dir_by_donor, pattern = "^df_net_LR_.*\\.tsv\\.gz$", full.names = TRUE)
+# df.netP_files = list.files(dir_by_donor, pattern = "^df_net_pathway_.*\\.tsv\\.gz$", full.names = TRUE)
+# df.weights_files = list.files(dir_by_donor, pattern = "^df_weights_pre_filt_.*\\.tsv\\.gz$", full.names = TRUE)
+df.weights_files = list.files(dir_by_donor, pattern = "^df_weights.*\\.tsv\\.gz$", full.names = TRUE)
+df.weights_files = df.weights_files[!grepl("pre_filt_", df.weights_files)]
+# df.count_files = list.files(dir_by_donor, pattern = "^df_count_.*\\.tsv\\.gz$", full.names = TRUE)
+message(paste0("Number of CellChat objects: ", length(df.weights_files)))
+
+df_weights = map_df(df.weights_files, fread)
+df_weights$projid = sprintf("%08d",df_weights$projid)
+head(df_weights)
+```
+
+```{r eval = T}
+# Load phenotype
+pheno = readRDS("/pastel/resources/phenotypes/basic_Feb2026.rds")
+
+pheno_filt <- pheno[, 
+c("projid", "age_bl", "age_death", "msex",
+"educ", "pmi",  "apoe_genotype", 
+"cogdx", "cogdx_3grp", "cogdx_3gp", 
+"cogng_demog_slope",
+"cognep_demog_slope",
+"cognse_demog_slope",
+"cognpo_demog_slope",
+"cognps_demog_slope",
+"cognwo_demog_slope",
+"cogng_path_slope",
+"cognep_path_slope",
+"cognse_path_slope",
+"cognpo_path_slope",
+"cognps_path_slope",
+"cognwo_path_slope",
+"tangsqrt_est_8reg", 
+"amylsqrt_est_8reg", 
+"gpath", 
+"tdp_st4", 
+"ad_adnc", 
+"CAA_4GP", 
+"cvda_4gp2", 
+"arteriol_scler",
+"HIP_SCL_MID",
+"ad_dementia_status", 
+"cog_impairment_status")]
+pheno_filt$apoe_count4 <- str_count(pheno_filt$apoe_genotype, "4")
+
+# Get the IDs from the Discovery dataset 
+ids_to_exclude <- read.table(paste0(work_dir, "cuimc1_projid.txt"), header = T)
+ids_to_exclude$projid <- sprintf("%08d", ids_to_exclude$projid) # Add leading zeros
+ids_to_exclude <- ids_to_exclude$projid
+
+message(paste0("Number of samples in common between the MIT dataset and the Discovery dataset: ", length(intersect(unique(df_weights$projid), ids_to_exclude))))
+
+projids2use <- setdiff(unique(df_weights$projid), ids_to_exclude)
+message(paste0("Number of samples in the MIT dataset after filtering: ", length(projids2use)))
+
+# Filter from the pheno_filt table
+pheno_rep <- pheno_filt %>% filter(projid %in% projids2use)
+```
+
+# Associate cellchat results with phenotype data
+
+## Run association tests
+
+```{r eval=T}
+source("/pastel/Github_scripts/OtherProjects/PD_PRS/run_regressions_v5_adjcov.R")
+covariates = c("age_death","msex", "educ")
+
+gaussian_outcomes <- c(
+  "cogng_demog_slope",
+  # "cognep_demog_slope",
+  # "cognse_demog_slope",
+  # "cognpo_demog_slope",
+  # "cognps_demog_slope",
+  # "cognwo_demog_slope",
+  "cogng_path_slope",
+  # "cognep_path_slope",
+  # "cognse_path_slope",
+  # "cognpo_path_slope",
+  # "cognps_path_slope",
+  # "cognwo_path_slope",
+  "tangsqrt_est_8reg",
+  "amylsqrt_est_8reg",
+  "gpath",
+  "tdp_st4",
+  "HIP_SCL_MID",
+  "CAA_4GP",
+  "cvda_4gp2",
+  "arteriol_scler",
+  "apoe_count4")
+binomial_outcomes <- c("ad_dementia_status", "ad_adnc")
+
+pheno_list = c(
+  setNames(rep("gaussian", length(gaussian_outcomes)), gaussian_outcomes),
+  setNames(rep("binomial", length(binomial_outcomes)), binomial_outcomes)
+)  
+
+data4linear_reg <- df_weights %>% 
+  mutate(feature = paste0(source,"_",target)) %>%
+  select(projid, feature, weight) %>%
+  pivot_wider(names_from = projid, values_from = weight, values_fill = NA) %>%
+  column_to_rownames(var = "feature") %>% t() %>% as.data.frame()
+phenotype_dt <- pheno_rep[match(rownames(data4linear_reg), pheno_rep$projid), ]
+
+res_test = run_module_trait_association_fast(data4linear_reg, 
+                                        phenotype_dt, 
+                                        pheno_list,
+                                        covariates = covariates, 
+                                        use_logistf = T)
+
+saveRDS(res_test, file = paste0(work_dir, "replication/association_results/cellchat_by_donor_trait_assoc_res_MIT.rds"))
+```
+
+```{r fig.height=10, fig.width=15, eval=T}
+source("/pastel/Github_scripts/OtherProjects/PD_PRS/run_regressions_v5_adjcov.R")
+res_discovery = readRDS(paste0("/pastel/Github_scripts/cell_comm_mic/discovery/cellchat_by_donor_trait_association_results.rds"))
+res_test = readRDS(paste0(work_dir, "replication/association_results/cellchat_by_donor_trait_assoc_res_MIT.rds"))
+
+discovery_signif = gsub(" → ", "_", readRDS("/pastel/Github_scripts/cell_comm_mic/discovery/heatmap_row_col_order.rds"))
+
+res_test$matrix_pvalue = res_test$matrix_pvalue[,discovery_signif]
+res_test$matrix_effects = res_test$matrix_effects[,discovery_signif]
+res_test$all_stats_df = res_test$all_stats_df %>% filter(predictor %in% discovery_signif) 
+
+# cairo_pdf(file = paste0(work_dir, "hm_associations.pdf"), width = 12, height = 10)
+gaussian_outcomes_map = c(
+  "cogng_demog_slope" = "Cognitive decline (global)",
+  "cogng_path_slope" = "Resilience (global)",
+  "tangsqrt_est_8reg" = "PHFtau tangle density",
+  "amylsqrt_est_8reg" = "Amyloid-β load",
+  "gpath" = "Global AD burden",
+  "tdp_st4" = "TDP-43 pathology",
+  "HIP_SCL_MID" = "Hippocampal sclerosis",
+  "CAA_4GP" = "Cerebral amyloid angiopathy",
+  "cvda_4gp2" = "Cerebral atherosclerosis",
+  "arteriol_scler" = "Arteriolosclerosis",
+  "apoe_count4" = "APOE ε4 allele count"
+)
+gaussian_groups_map = c(
+  "cogng_demog_slope" = "Cognition",
+  "cogng_path_slope" = "Cognition",
+  "tangsqrt_est_8reg" = "Pathology",
+  "amylsqrt_est_8reg" = "Pathology",
+  "gpath" = "Pathology",
+  "tdp_st4" = "Pathology",
+  "HIP_SCL_MID" = "Pathology",
+  "CAA_4GP" = "Vascular",
+  "cvda_4gp2" = "Vascular",
+  "arteriol_scler" = "Vascular",
+  "apoe_count4" = "Genetics"
+)
+# Substitute underscores with arrow to indicate direction of communication
+res_test$all_stats_df$predictor = gsub("_", " → ", res_test$all_stats_df$predictor)
+colnames(res_test$matrix_pvalue) = gsub("_", " → ", colnames(res_test$matrix_pvalue))
+colnames(res_test$matrix_effects) = gsub("_", " → ", colnames(res_test$matrix_effects))
+
+res_ht = create_combined_visualization(
+  res_test = res_test,
+  adjust_pvalues = T,
+  binomial_outcomes = c("ad_dementia_status", "ad_adnc"),
+  binomial_levels = c("Clinical AD diagnosis", "Pathological AD (ADNC)"),
+  binomial_colors = c("#E31A1C", "#800074"),  
+  
+  gaussian_outcomes = names(gaussian_outcomes_map),
+  gaussian_groups_labels = gaussian_groups_map[names(gaussian_outcomes_map)],
+  
+  gaussian_groups_levels = c("Vascular","Pathology", "Cognition", "Genetics"),
+  group_colors = c(
+                   "Vascular" = "#1f78b4",
+                   "Pathology" = "#d95f02", 
+                   "Cognition" = "#298c8c",
+                   "Genetics" = "#6a3d9a"),
+  
+  row_newOrder = names(gaussian_outcomes_map),
+  new_row_names = gaussian_outcomes_map,
+  
+  or_axis_range = c(0.1, 100),
+  or_ticks = c(10^-1, 10^0, 10^1, 10^2),
+  use_log_scale = TRUE,
+  max_or_ratio = 100,
+  show_truncation_arrows = F,
+  cluster_rows = F
+)
+# dev.off()
+```
+
+# Session info
+```{r}
+sessionInfo()
+```

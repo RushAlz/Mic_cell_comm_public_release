@@ -1,0 +1,294 @@
+---
+title: "Myeloid cell–cell communication analysis"
+subtitle: "Cellchat by donor (discovery/replication combined)"
+author:  |
+ | Loren dos Santos 
+ | Federal University of Parana 
+ | Curitiba, PR, Brazil 
+ |
+ | Katia Lopes 
+ | Rush Alzheimer’s Disease Center
+ | Chicago, IL, USA
+ |
+ | Ricardo Vialle
+ | Rush Alzheimer’s Disease Center
+ | Chicago, IL, USA
+date: "`r Sys.Date()`"
+output: 
+ rmarkdown::html_document:
+   theme: united
+   highlight: tango
+   code_folding: hide
+   toc: true
+   toc_float: true
+   df_print: paged
+   smooth_scroll: true
+   number_sections: false
+   self_contained: true  
+---
+
+```{r clean.variables, echo=FALSE}
+#This command clean all variables. BE CAREFULL!!! 
+rm(list = setdiff(ls(), lsf.str()))
+gc()
+
+# Dot not show warnings in the knitted document
+knitr::opts_chunk$set(warning = FALSE, message = FALSE)
+
+work_dir = "/pastel/Github_scripts/cell_comm_mic/"
+resources_dir = "/pastel/resources/" 
+```
+
+```{css zoom-lib-src, echo = FALSE, eval=F}
+script src = "https://ajax.googleapis.com/ajax/libs/jquery/3.4.1/jquery.min.js"
+```
+
+```{js zoom-jquery, echo = FALSE}
+ $(document).ready(function() {
+    $('body').prepend('<div class=\"zoomDiv\"><img src=\"\" class=\"zoomImg\"></div>');
+    // onClick function for all plots (img's)
+    $('img:not(.zoomImg)').click(function() {
+      $('.zoomImg').attr('src', $(this).attr('src')).css({width: '100%'});
+      $('.zoomDiv').css({opacity: '1', width: 'auto', border: '1px solid white', borderRadius: '5px', position: 'fixed', top: '50%', left: '50%', marginRight: '-50%', transform: 'translate(-50%, -50%)', boxShadow: '0px 0px 50px #888888', zIndex: '50', overflow: 'auto', maxHeight: '100%'});
+    });
+    // onClick function for zoomImg
+    $('img.zoomImg').click(function() {
+      $('.zoomDiv').css({opacity: '0', width: '0%'}); 
+    });
+  });
+```
+
+```{r load.packages, echo=FALSE, message=FALSE, results='hide', warning=FALSE}
+library(CellChat)
+library(Seurat)
+library(pheatmap)
+library(tidyverse)
+library(data.table)
+library(purrr)
+
+options(stringsAsFactors = FALSE)
+```
+
+# Data input
+
+CellChat was used to analyze cell–cell communication in myeloid cells from each donor.
+
+```{r input_data, fig.height=6, fig.width=8, eval=T}
+source("/pastel/Github_scripts/OtherProjects/PD_PRS/run_regressions_v5_adjcov.R")
+
+# 1. Discovery
+discovery_by_donor = "/pastel/projects/LR_Loren/by_donor/"
+discovery.weights_files = list.files(discovery_by_donor, pattern = "^df_weights_.*\\.tsv\\.gz$", full.names = TRUE)
+message(paste0("Number of CellChat objects in the Discovery dataset: ", length(discovery.weights_files)))
+
+df_weights_discovery = map_df(discovery.weights_files, fread)
+df_weights_discovery$projid = sprintf("%08d",df_weights_discovery$projid)
+
+# 2. Replication - CUIMC2
+cuimc2_by_donor = "/pastel/projects/LR_Loren/replication/cellchat_by_donor_cuimc2filt/"
+cuimc2.weights_files = list.files(cuimc2_by_donor, pattern = "^df_weights.*\\.tsv\\.gz$", full.names = TRUE)
+cuimc2.weights_files = cuimc2.weights_files[!grepl("pre_filt_", cuimc2.weights_files)]
+message(paste0("Number of CellChat objects in the Replication (CUIMC2): ", length(cuimc2.weights_files)))
+
+# 3. Replication - Diversity
+diversity_by_donor = "/pastel/projects/LR_Loren/replication/cellchat_by_donor_diversity2filt/"
+diversity.weights_files = list.files(diversity_by_donor, pattern = "^df_weights.*\\.tsv\\.gz$", full.names = TRUE)
+diversity.weights_files = diversity.weights_files[!grepl("pre_filt_", diversity.weights_files)]
+message(paste0("Number of CellChat objects in the Replication (Diversity): ", length(diversity.weights_files)))
+
+# 4. Replication - MIT
+mit_by_donor = "/pastel/projects/LR_Loren/replication/cellchat_by_donor_MIT2filt/"
+mit.weights_files = list.files(mit_by_donor, pattern = "^df_weights.*\\.tsv\\.gz$", full.names = TRUE)
+mit.weights_files = mit.weights_files[!grepl("pre_filt_", mit.weights_files)]
+message(paste0("Number of CellChat objects in the Replication (MIT): ", length(mit.weights_files)))
+
+cuimc2_weights = map_df(cuimc2.weights_files, fread)
+cuimc2_weights$projid = sprintf("%08d",cuimc2_weights$projid)
+
+diversity_weights = map_df(diversity.weights_files, fread)
+diversity_weights$projid = sprintf("%08d",diversity_weights$projid)
+
+mit_weights = map_df(mit.weights_files, fread)
+mit_weights$projid = sprintf("%08d",mit_weights$projid)
+```
+
+```{r}
+df_weights = bind_rows(
+  df_weights_discovery %>% mutate(dataset = "Discovery"),
+  cuimc2_weights %>% mutate(dataset = "Replication_CUIMC2"),
+  diversity_weights %>% mutate(dataset = "Replication_Diversity"),
+  mit_weights %>% mutate(dataset = "Replication_MIT")
+)
+# Check if there are overlapping samples in the datasets and select one of them (if there are any)
+df_weights_selected = df_weights %>% group_by(projid,dataset) %>%
+  reframe(count = n(), sum_weight = sum(weight, na.rm = T)) %>%
+  ungroup() %>% group_by(projid) %>%
+  mutate(n_datasets = n(), datasets = paste(unique(dataset), collapse = ", ")) %>%
+  arrange(projid, dataset) %>%
+  arrange(projid, desc(count), desc(sum_weight)) %>%
+  slice_head(n = 1) 
+
+df_weights_filt = df_weights %>% 
+  mutate(id = paste0(projid, "_", dataset)) %>%
+  filter(id %in% paste0(df_weights_selected$projid, "_", df_weights_selected$dataset)) %>%
+  select(-id)
+
+message(paste0("Number of unique samples in the combined dataset: ", length(unique(df_weights_filt$projid))))
+```
+
+```{r eval = T}
+# Load phenotype
+pheno = readRDS("/pastel/resources/phenotypes/basic_Feb2026.rds")
+
+pheno_filt <- pheno[, 
+c("projid", "age_bl", "age_death", "msex",
+"educ", "pmi",  "apoe_genotype", 
+"cogdx", "cogdx_3grp", "cogdx_3gp", 
+"cogng_demog_slope",
+"cognep_demog_slope",
+"cognse_demog_slope",
+"cognpo_demog_slope",
+"cognps_demog_slope",
+"cognwo_demog_slope",
+"cogng_path_slope",
+"cognep_path_slope",
+"cognse_path_slope",
+"cognpo_path_slope",
+"cognps_path_slope",
+"cognwo_path_slope",
+"tangsqrt_est_8reg", 
+"amylsqrt_est_8reg", 
+"gpath", 
+"tdp_st4", 
+"ad_adnc", 
+"CAA_4GP", 
+"cvda_4gp2", 
+"arteriol_scler",
+"HIP_SCL_MID",
+"ad_dementia_status", 
+"cog_impairment_status")]
+pheno_filt$apoe_count4 <- str_count(pheno_filt$apoe_genotype, "4")
+
+# Filter from the pheno_filt table
+pheno_filt <- pheno_filt %>% filter(projid %in% df_weights_filt$projid)
+```
+
+# Associate cellchat results with phenotype data
+
+## Run association tests
+
+```{r eval=T}
+source("/pastel/Github_scripts/OtherProjects/PD_PRS/run_regressions_v5_adjcov.R")
+covariates = c("age_death","msex", "educ")
+
+gaussian_outcomes <- c(
+  "cogng_demog_slope",
+  "cogng_path_slope",
+  "tangsqrt_est_8reg",
+  "amylsqrt_est_8reg",
+  "gpath",
+  "tdp_st4",
+  "HIP_SCL_MID",
+  "CAA_4GP",
+  "cvda_4gp2",
+  "arteriol_scler",
+  "apoe_count4")
+binomial_outcomes <- c("ad_dementia_status", "ad_adnc")
+
+pheno_list = c(
+  setNames(rep("gaussian", length(gaussian_outcomes)), gaussian_outcomes),
+  setNames(rep("binomial", length(binomial_outcomes)), binomial_outcomes)
+)  
+
+data4linear_reg <- df_weights_filt %>% 
+  mutate(feature = paste0(source,"_",target)) %>%
+  select(projid, feature, weight) %>%
+  pivot_wider(names_from = projid, values_from = weight, values_fill = NA) %>%
+  column_to_rownames(var = "feature") %>% t() %>% as.data.frame()
+phenotype_dt <- pheno_filt[match(rownames(data4linear_reg), pheno_filt$projid), ]
+
+res_test = run_module_trait_association_fast(data4linear_reg, 
+                                        phenotype_dt, 
+                                        pheno_list,
+                                        covariates = covariates, 
+                                        use_logistf = T)
+
+saveRDS(res_test, file = paste0(work_dir, "replication/association_results/cellchat_by_donor_trait_assoc_res_combined.rds"))
+```
+
+```{r fig.height=18, fig.width=15, warning = F, message = F, eval=T}
+source("/pastel/Github_scripts/OtherProjects/PD_PRS/run_regressions_v5_adjcov.R")
+res_test = readRDS(paste0(work_dir, "replication/association_results/cellchat_by_donor_trait_assoc_res_combined.rds"))
+
+# discovery_signif = gsub(" → ", "_", readRDS("/pastel/Github_scripts/cell_comm_mic/discovery/heatmap_row_col_order.rds"))
+# 
+# res_test$matrix_pvalue = res_test$matrix_pvalue[,discovery_signif]
+# res_test$matrix_effects = res_test$matrix_effects[,discovery_signif]
+# res_test$all_stats_df = res_test$all_stats_df %>% filter(predictor %in% discovery_signif) 
+
+# cairo_pdf(file = paste0(work_dir, "hm_associations.pdf"), width = 12, height = 10)
+gaussian_outcomes_map = c(
+  "cogng_demog_slope" = "Cognitive decline (global)",
+  "cogng_path_slope" = "Resilience (global)",
+  "tangsqrt_est_8reg" = "PHFtau tangle density",
+  "amylsqrt_est_8reg" = "Amyloid-β load",
+  "gpath" = "Global AD burden",
+  "tdp_st4" = "TDP-43 pathology",
+  "HIP_SCL_MID" = "Hippocampal sclerosis",
+  "CAA_4GP" = "Cerebral amyloid angiopathy",
+  "cvda_4gp2" = "Cerebral atherosclerosis",
+  "arteriol_scler" = "Arteriolosclerosis",
+  "apoe_count4" = "APOE ε4 allele count"
+)
+gaussian_groups_map = c(
+  "cogng_demog_slope" = "Cognition",
+  "cogng_path_slope" = "Cognition",
+  "tangsqrt_est_8reg" = "Pathology",
+  "amylsqrt_est_8reg" = "Pathology",
+  "gpath" = "Pathology",
+  "tdp_st4" = "Pathology",
+  "HIP_SCL_MID" = "Pathology",
+  "CAA_4GP" = "Vascular",
+  "cvda_4gp2" = "Vascular",
+  "arteriol_scler" = "Vascular",
+  "apoe_count4" = "Genetics"
+)
+# Substitute underscores with arrow to indicate direction of communication
+res_test$all_stats_df$predictor = gsub("_", " → ", res_test$all_stats_df$predictor)
+colnames(res_test$matrix_pvalue) = gsub("_", " → ", colnames(res_test$matrix_pvalue))
+colnames(res_test$matrix_effects) = gsub("_", " → ", colnames(res_test$matrix_effects))
+
+res_ht = create_combined_visualization(
+  res_test = res_test,
+  adjust_pvalues = T,
+  binomial_outcomes = c("ad_dementia_status", "ad_adnc"),
+  binomial_levels = c("Clinical AD diagnosis", "Pathological AD (ADNC)"),
+  binomial_colors = c("#E31A1C", "#800074"),  
+  
+  gaussian_outcomes = names(gaussian_outcomes_map),
+  gaussian_groups_labels = gaussian_groups_map[names(gaussian_outcomes_map)],
+  
+  gaussian_groups_levels = c("Vascular","Pathology", "Cognition", "Genetics"),
+  group_colors = c(
+                   "Vascular" = "#1f78b4",
+                   "Pathology" = "#d95f02", 
+                   "Cognition" = "#298c8c",
+                   "Genetics" = "#6a3d9a"),
+  
+  row_newOrder = names(gaussian_outcomes_map),
+  new_row_names = gaussian_outcomes_map,
+  
+  or_axis_range = c(0.1, 100),
+  or_ticks = c(10^-1, 10^0, 10^1, 10^2),
+  use_log_scale = TRUE,
+  max_or_ratio = 100,
+  show_truncation_arrows = F,
+  cluster_rows = T
+)
+# dev.off()
+```
+
+# Session info
+```{r}
+sessionInfo()
+```
