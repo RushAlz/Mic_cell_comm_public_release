@@ -10,4 +10,4 @@
 
 :point_up_2: Choose a folder to see the results. 
 
-> Please cite: Loren et al. "Altered microglial communication in brains with Alzheimer's Disease pathology". [Biorxiv, 2026](https://www.biorxiv.org/content/10.64898/2026.08.13.744723v1).
+> Please cite: Santos et al. "Altered microglial communication in brains with Alzheimer's Disease pathology". [Biorxiv, 2026](https://www.biorxiv.org/content/10.64898/2026.08.13.744723v1).
