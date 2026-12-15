@@ -1,17 +1,17 @@
 ---
-title: "Myeloid cell–cell communication analysis (rep)"
-subtitle: "Cellchat by donor (replication MIT)"
+title: "Myeloid cell-cell communication analysis (rep)"
+subtitle: "Associations by participant (replication, MIT)"
 author:  |
- | Loren dos Santos 
- | Federal University of Parana 
- | Curitiba, PR, Brazil 
+ | Loren dos Santos
+ | Federal University of Parana
+ | Curitiba, PR, Brazil
  |
- | Katia Lopes 
- | Rush Alzheimer’s Disease Center
+ | Katia Lopes
+ | Rush Alzheimer's Disease Center
  | Chicago, IL, USA
  |
  | Ricardo Vialle
- | Rush Alzheimer’s Disease Center
+ | Rush Alzheimer's Disease Center
  | Chicago, IL, USA
 date: "`r Sys.Date()`"
 output: 
@@ -28,19 +28,11 @@ output:
 ---
 
 ```{r clean.variables, echo=FALSE}
-#This command clean all variables. BE CAREFULL!!! 
-rm(list = setdiff(ls(), lsf.str()))
-gc()
-
-# Dot not show warnings in the knitted document
+# Do not show warnings in the knitted document
 knitr::opts_chunk$set(warning = FALSE, message = FALSE)
 
-work_dir = "/pastel/Github_scripts/cell_comm_mic/"
-resources_dir = "/pastel/resources/" 
-```
-
-```{css zoom-lib-src, echo = FALSE, eval=F}
-script src = "https://ajax.googleapis.com/ajax/libs/jquery/3.4.1/jquery.min.js"
+work_dir = "../data/"
+rep_mic_dir = "../data/snrna_replication/" 
 ```
 
 ```{js zoom-jquery, echo = FALSE}
@@ -70,28 +62,21 @@ options(stringsAsFactors = FALSE)
 ```
 
 # Data input
-CellChat was used to analyze cell–cell communication in myeloid cells from each donor in the MIT dataset.
+CellChat was used to analyze cell-cell communication in myeloid cells from each donor in the MIT dataset.
 
 ```{r input_data, fig.height=6, fig.width=8, eval=T}
-dir_by_donor = "/pastel/projects/LR_Loren/replication/cellchat_by_donor_MIT2filt/"
+dir_by_donor = "../data/cellchat_by_donor/replication/cellchat_by_donor_MIT2filt/"
 
-# cellchat_objs = list.files(dir_by_donor, pattern = "^cellchat_.*\\.RDS$", full.names = TRUE)
-# df.net_files = list.files(dir_by_donor, pattern = "^df_net_LR_.*\\.tsv\\.gz$", full.names = TRUE)
-# df.netP_files = list.files(dir_by_donor, pattern = "^df_net_pathway_.*\\.tsv\\.gz$", full.names = TRUE)
-# df.weights_files = list.files(dir_by_donor, pattern = "^df_weights_pre_filt_.*\\.tsv\\.gz$", full.names = TRUE)
 df.weights_files = list.files(dir_by_donor, pattern = "^df_weights.*\\.tsv\\.gz$", full.names = TRUE)
 df.weights_files = df.weights_files[!grepl("pre_filt_", df.weights_files)]
-# df.count_files = list.files(dir_by_donor, pattern = "^df_count_.*\\.tsv\\.gz$", full.names = TRUE)
-message(paste0("Number of CellChat objects: ", length(df.weights_files)))
 
 df_weights = map_df(df.weights_files, fread)
 df_weights$projid = sprintf("%08d",df_weights$projid)
-head(df_weights)
 ```
 
 ```{r eval = T}
 # Load phenotype
-pheno = readRDS("/pastel/resources/phenotypes/basic_Feb2026.rds")
+pheno = readRDS("../data/phenotypes/rosmap_basic_phenotypes.rds")
 
 pheno_filt <- pheno[, 
 c("projid", "age_bl", "age_death", "msex",
@@ -123,40 +108,28 @@ c("projid", "age_bl", "age_death", "msex",
 pheno_filt$apoe_count4 <- str_count(pheno_filt$apoe_genotype, "4")
 
 # Get the IDs from the Discovery dataset 
-ids_to_exclude <- read.table(paste0(work_dir, "cuimc1_projid.txt"), header = T)
+ids_to_exclude <- read.table(paste0(work_dir, "discovery_participants.txt"), header = T)
 ids_to_exclude$projid <- sprintf("%08d", ids_to_exclude$projid) # Add leading zeros
 ids_to_exclude <- ids_to_exclude$projid
 
-message(paste0("Number of samples in common between the MIT dataset and the Discovery dataset: ", length(intersect(unique(df_weights$projid), ids_to_exclude))))
-
 projids2use <- setdiff(unique(df_weights$projid), ids_to_exclude)
-message(paste0("Number of samples in the MIT dataset after filtering: ", length(projids2use)))
 
-# Filter from the pheno_filt table
+# Replication participants only
 pheno_rep <- pheno_filt %>% filter(projid %in% projids2use)
 ```
 
 # Associate cellchat results with phenotype data
 
 ## Run association tests
+The same models as in the Discovery dataset: one model per trait and sender-receiver weight, with age at death, sex and education as covariates.
 
-```{r eval=T}
-source("/pastel/Github_scripts/OtherProjects/PD_PRS/run_regressions_v5_adjcov.R")
+```{r assoc_run, eval=FALSE}
+source("../Discovery/run_regressions_v5_adjcov.R")
 covariates = c("age_death","msex", "educ")
 
 gaussian_outcomes <- c(
   "cogng_demog_slope",
-  # "cognep_demog_slope",
-  # "cognse_demog_slope",
-  # "cognpo_demog_slope",
-  # "cognps_demog_slope",
-  # "cognwo_demog_slope",
   "cogng_path_slope",
-  # "cognep_path_slope",
-  # "cognse_path_slope",
-  # "cognpo_path_slope",
-  # "cognps_path_slope",
-  # "cognwo_path_slope",
   "tangsqrt_est_8reg",
   "amylsqrt_est_8reg",
   "gpath",
@@ -186,21 +159,23 @@ res_test = run_module_trait_association_fast(data4linear_reg,
                                         covariates = covariates, 
                                         use_logistf = T)
 
-saveRDS(res_test, file = paste0(work_dir, "replication/association_results/cellchat_by_donor_trait_assoc_res_MIT.rds"))
+saveRDS(res_test, file = paste0(work_dir, "replication_results/association_results/cellchat_by_donor_trait_assoc_res_MIT.rds"))
 ```
 
-```{r fig.height=10, fig.width=15, eval=T}
-source("/pastel/Github_scripts/OtherProjects/PD_PRS/run_regressions_v5_adjcov.R")
-res_discovery = readRDS(paste0("/pastel/Github_scripts/cell_comm_mic/discovery/cellchat_by_donor_trait_association_results.rds"))
-res_test = readRDS(paste0(work_dir, "replication/association_results/cellchat_by_donor_trait_assoc_res_MIT.rds"))
+## Heatmap of the Discovery pairs
+Associations in the MIT dataset for the pairs of the Discovery heatmap, in the Discovery order. Only pairs with FDR < 0.05 for at least one trait are drawn (all pairs if none is significant).
 
-discovery_signif = gsub(" → ", "_", readRDS("/pastel/Github_scripts/cell_comm_mic/discovery/heatmap_row_col_order.rds"))
+```{r fig.height=10, fig.width=15, eval=T}
+source("../Discovery/run_regressions_v5_adjcov.R")
+res_discovery = readRDS(paste0("../data/discovery_results/cellchat_by_donor_trait_association_results.rds"))
+res_test = readRDS(paste0(work_dir, "replication_results/association_results/cellchat_by_donor_trait_assoc_res_MIT.rds"))
+
+discovery_signif = gsub(" → ", "_", readRDS("../data/discovery_results/heatmap_row_col_order.rds"))
 
 res_test$matrix_pvalue = res_test$matrix_pvalue[,discovery_signif]
 res_test$matrix_effects = res_test$matrix_effects[,discovery_signif]
 res_test$all_stats_df = res_test$all_stats_df %>% filter(predictor %in% discovery_signif) 
 
-# cairo_pdf(file = paste0(work_dir, "hm_associations.pdf"), width = 12, height = 10)
 gaussian_outcomes_map = c(
   "cogng_demog_slope" = "Cognitive decline (global)",
   "cogng_path_slope" = "Resilience (global)",
@@ -227,7 +202,7 @@ gaussian_groups_map = c(
   "arteriol_scler" = "Vascular",
   "apoe_count4" = "Genetics"
 )
-# Substitute underscores with arrow to indicate direction of communication
+# Sender -> receiver in the pair names
 res_test$all_stats_df$predictor = gsub("_", " → ", res_test$all_stats_df$predictor)
 colnames(res_test$matrix_pvalue) = gsub("_", " → ", colnames(res_test$matrix_pvalue))
 colnames(res_test$matrix_effects) = gsub("_", " → ", colnames(res_test$matrix_effects))
@@ -259,7 +234,6 @@ res_ht = create_combined_visualization(
   show_truncation_arrows = F,
   cluster_rows = F
 )
-# dev.off()
 ```
 
 # Session info

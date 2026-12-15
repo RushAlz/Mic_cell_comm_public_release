@@ -1,17 +1,17 @@
 ---
-title: "Myeloid cell–cell communication analysis"
+title: "Myeloid cell-cell communication analysis"
 subtitle: "Cellchat by donor (discovery/replication combined)"
 author:  |
- | Loren dos Santos 
- | Federal University of Parana 
- | Curitiba, PR, Brazil 
+ | Loren dos Santos
+ | Federal University of Parana
+ | Curitiba, PR, Brazil
  |
- | Katia Lopes 
- | Rush Alzheimer’s Disease Center
+ | Katia Lopes
+ | Rush Alzheimer's Disease Center
  | Chicago, IL, USA
  |
  | Ricardo Vialle
- | Rush Alzheimer’s Disease Center
+ | Rush Alzheimer's Disease Center
  | Chicago, IL, USA
 date: "`r Sys.Date()`"
 output: 
@@ -35,8 +35,8 @@ gc()
 # Dot not show warnings in the knitted document
 knitr::opts_chunk$set(warning = FALSE, message = FALSE)
 
-work_dir = "/pastel/Github_scripts/cell_comm_mic/"
-resources_dir = "/pastel/resources/" 
+work_dir = "../data/"
+rep_mic_dir = "../data/snrna_replication/" 
 ```
 
 ```{css zoom-lib-src, echo = FALSE, eval=F}
@@ -71,13 +71,13 @@ options(stringsAsFactors = FALSE)
 
 # Data input
 
-CellChat was used to analyze cell–cell communication in myeloid cells from each donor.
+CellChat was used to analyze cell-cell communication in myeloid cells from each donor.
 
 ```{r input_data, fig.height=6, fig.width=8, eval=T}
-source("/pastel/Github_scripts/OtherProjects/PD_PRS/run_regressions_v5_adjcov.R")
+source("../Discovery/run_regressions_v5_adjcov.R")
 
 # 1. Discovery
-discovery_by_donor = "/pastel/projects/LR_Loren/by_donor/"
+discovery_by_donor = "../data/cellchat_by_donor/discovery/"
 discovery.weights_files = list.files(discovery_by_donor, pattern = "^df_weights_.*\\.tsv\\.gz$", full.names = TRUE)
 message(paste0("Number of CellChat objects in the Discovery dataset: ", length(discovery.weights_files)))
 
@@ -85,19 +85,19 @@ df_weights_discovery = map_df(discovery.weights_files, fread)
 df_weights_discovery$projid = sprintf("%08d",df_weights_discovery$projid)
 
 # 2. Replication - CUIMC2
-cuimc2_by_donor = "/pastel/projects/LR_Loren/replication/cellchat_by_donor_cuimc2filt/"
+cuimc2_by_donor = "../data/cellchat_by_donor/replication/cellchat_by_donor_cuimc2filt/"
 cuimc2.weights_files = list.files(cuimc2_by_donor, pattern = "^df_weights.*\\.tsv\\.gz$", full.names = TRUE)
 cuimc2.weights_files = cuimc2.weights_files[!grepl("pre_filt_", cuimc2.weights_files)]
 message(paste0("Number of CellChat objects in the Replication (CUIMC2): ", length(cuimc2.weights_files)))
 
 # 3. Replication - Diversity
-diversity_by_donor = "/pastel/projects/LR_Loren/replication/cellchat_by_donor_diversity2filt/"
+diversity_by_donor = "../data/cellchat_by_donor/replication/cellchat_by_donor_diversity2filt/"
 diversity.weights_files = list.files(diversity_by_donor, pattern = "^df_weights.*\\.tsv\\.gz$", full.names = TRUE)
 diversity.weights_files = diversity.weights_files[!grepl("pre_filt_", diversity.weights_files)]
 message(paste0("Number of CellChat objects in the Replication (Diversity): ", length(diversity.weights_files)))
 
 # 4. Replication - MIT
-mit_by_donor = "/pastel/projects/LR_Loren/replication/cellchat_by_donor_MIT2filt/"
+mit_by_donor = "../data/cellchat_by_donor/replication/cellchat_by_donor_MIT2filt/"
 mit.weights_files = list.files(mit_by_donor, pattern = "^df_weights.*\\.tsv\\.gz$", full.names = TRUE)
 mit.weights_files = mit.weights_files[!grepl("pre_filt_", mit.weights_files)]
 message(paste0("Number of CellChat objects in the Replication (MIT): ", length(mit.weights_files)))
@@ -138,7 +138,7 @@ message(paste0("Number of unique samples in the combined dataset: ", length(uniq
 
 ```{r eval = T}
 # Load phenotype
-pheno = readRDS("/pastel/resources/phenotypes/basic_Feb2026.rds")
+pheno = readRDS("../data/phenotypes/rosmap_basic_phenotypes.rds")
 
 pheno_filt <- pheno[, 
 c("projid", "age_bl", "age_death", "msex",
@@ -177,8 +177,8 @@ pheno_filt <- pheno_filt %>% filter(projid %in% df_weights_filt$projid)
 
 ## Run association tests
 
-```{r eval=T}
-source("/pastel/Github_scripts/OtherProjects/PD_PRS/run_regressions_v5_adjcov.R")
+```{r assoc_run, eval=FALSE}
+source("../Discovery/run_regressions_v5_adjcov.R")
 covariates = c("age_death","msex", "educ")
 
 gaussian_outcomes <- c(
@@ -213,14 +213,14 @@ res_test = run_module_trait_association_fast(data4linear_reg,
                                         covariates = covariates, 
                                         use_logistf = T)
 
-saveRDS(res_test, file = paste0(work_dir, "replication/association_results/cellchat_by_donor_trait_assoc_res_combined.rds"))
+saveRDS(res_test, file = paste0(work_dir, "replication_results/association_results/cellchat_by_donor_trait_assoc_res_combined.rds"))
 ```
 
 ```{r fig.height=18, fig.width=15, warning = F, message = F, eval=T}
-source("/pastel/Github_scripts/OtherProjects/PD_PRS/run_regressions_v5_adjcov.R")
-res_test = readRDS(paste0(work_dir, "replication/association_results/cellchat_by_donor_trait_assoc_res_combined.rds"))
+source("../Discovery/run_regressions_v5_adjcov.R")
+res_test = readRDS(paste0(work_dir, "replication_results/association_results/cellchat_by_donor_trait_assoc_res_combined.rds"))
 
-# discovery_signif = gsub(" → ", "_", readRDS("/pastel/Github_scripts/cell_comm_mic/discovery/heatmap_row_col_order.rds"))
+# discovery_signif = gsub(" → ", "_", readRDS("../data/discovery_results/heatmap_row_col_order.rds"))
 # 
 # res_test$matrix_pvalue = res_test$matrix_pvalue[,discovery_signif]
 # res_test$matrix_effects = res_test$matrix_effects[,discovery_signif]
@@ -286,6 +286,175 @@ res_ht = create_combined_visualization(
   cluster_rows = T
 )
 # dev.off()
+```
+
+# Figures and tables
+Supplementary Figure S20. The eval=FALSE chunk builds it from the full inputs, including the combined refit
+(Supplementary Table 23, refit chunks of `Robustness/robustness.Rmd`). The PDF goes to `output/figures/`.
+
+```{r fig_setup, include=FALSE}
+source("../setup.R")
+```
+## Supplementary Figure S20
+
+```{r supp_fig20, eval=FALSE}
+local({
+# Supplementary Figure S20: combined-cohort (n = 840) association heatmap and forest plot, with marks for
+# associations robust to nuclei counts (layout as Figure 5a).
+# Inputs:  data/replication_results/association_results/cellchat_by_donor_trait_assoc_res_combined.rds
+#          (Replication/cellchat_by_donor_downstream_COMBINED.Rmd), data/robustness_results/refit_combined.tsv.gz
+#          (Supplementary Table 23, Robustness/robustness.Rmd, refit chunks)
+# Outputs: supp_fig20.pdf
+
+library(ComplexHeatmap)
+library(circlize)
+source(regressions_R) # create_combined_visualization()
+work_dir <- data_dir
+
+# Association results of the combined cohorts
+res_test = readRDS(paste0(work_dir, "replication_results/association_results/cellchat_by_donor_trait_assoc_res_combined.rds"))
+
+gaussian_outcomes_map = c(
+  "cogng_demog_slope" = "Cognitive decline (global)",
+  "cogng_path_slope" = "Resilience (global)",
+  "tangsqrt_est_8reg" = "PHFtau tangle density",
+  "amylsqrt_est_8reg" = "Amyloid-β load",
+  "gpath" = "Global AD burden",
+  "tdp_st4" = "TDP-43 pathology",
+  "HIP_SCL_MID" = "Hippocampal sclerosis",
+  "CAA_4GP" = "Cerebral amyloid angiopathy",
+  "cvda_4gp2" = "Cerebral atherosclerosis",
+  "arteriol_scler" = "Arteriolosclerosis",
+  "apoe_count4" = "APOE ε4 allele count"
+)
+gaussian_groups_map = c(
+  "cogng_demog_slope" = "Cognition",
+  "cogng_path_slope" = "Cognition",
+  "tangsqrt_est_8reg" = "Pathology",
+  "amylsqrt_est_8reg" = "Pathology",
+  "gpath" = "Pathology",
+  "tdp_st4" = "Pathology",
+  "HIP_SCL_MID" = "Pathology",
+  "CAA_4GP" = "Vascular",
+  "cvda_4gp2" = "Vascular",
+  "arteriol_scler" = "Vascular",
+  "apoe_count4" = "Genetics"
+)
+
+# Substitute underscores with arrow to indicate direction of communication
+res_test$all_stats_df$predictor = gsub("_", " → ", res_test$all_stats_df$predictor)
+colnames(res_test$matrix_pvalue) = gsub("_", " → ", colnames(res_test$matrix_pvalue))
+colnames(res_test$matrix_effects) = gsub("_", " → ", colnames(res_test$matrix_effects))
+
+# Heatmap of the continuous outcomes (stars = FDR; purple box = still P < 0.05 after adjusting for nuclei counts) and, on
+# a second page, a forest plot of the binary outcomes in the heatmap's row order (* = robust to nuclei counts).
+create_combined_visualization_repl <- function(res_test, repl_gaussian, repl_binomial, gaussian_outcomes, binomial_outcomes,
+                                               new_row_names, gaussian_groups_labels, gaussian_groups_levels, group_colors,
+                                               binomial_levels, binomial_colors, or_axis_range = c(0.1, 10),
+                                               repl_legend_label = "", repl_legend_title = "") {
+  library(ComplexHeatmap)
+  library(circlize)
+  library(grid)
+  library(ggplot2)
+  eff <- res_test$matrix_effects; eff[is.na(eff)] <- 0
+  fdr <- res_test$matrix_pvalue; fdr[is.na(fdr)] <- 1
+  eff_t <- t(eff[gaussian_outcomes, , drop = FALSE])
+  colnames(eff_t) <- new_row_names[colnames(eff_t)]
+  stars <- t(symnum(as.matrix(fdr[gaussian_outcomes, , drop = FALSE]), corr = FALSE, na = FALSE,
+                    cutpoints = c(0, 0.001, 0.01, 0.05, 0.1, 1), symbols = c("***", "**", "*", "·", " ")))
+  robust_key <- paste(repl_gaussian$predictor, repl_gaussian$outcome_label)
+  row_cluster <- hclust(dist(eff_t, method = "euclidean"), method = "complete")  # cell pairs (rows) clustered
+
+  ht <- Heatmap(eff_t, name = "Effects (scaled)",
+                col = colorRamp2(c(-1, 0, 1) * max(abs(eff_t)), c("#4575B4", "white", "#D73027")),
+                top_annotation = HeatmapAnnotation(Group = factor(gaussian_groups_labels, levels = gaussian_groups_levels),
+                                                   col = list(Group = group_colors)),
+                cluster_rows = row_cluster, cluster_columns = FALSE, row_names_side = "left", column_names_rot = 45,
+                cell_fun = function(j, i, x, y, width, height, fill) {
+                  grid.text(as.character(stars[i, j]), x, y)
+                  if (paste(rownames(eff_t)[i], colnames(eff_t)[j]) %in% robust_key)
+                    grid.rect(x, y, width, height, gp = gpar(col = "purple", fill = NA, lwd = 2.5))
+                })
+  ht <- draw(ht, annotation_legend_list = list(Legend(labels = repl_legend_label, type = "lines", title = repl_legend_title,
+                                                      legend_gp = gpar(col = "purple", lwd = 2.5))))
+
+  # Forest plot: odds ratios with a usable estimate; CIs beyond the axis are cut at its ends
+  bs <- as.data.frame(res_test$all_stats_df)
+  bs <- bs[bs$outcome %in% binomial_outcomes & bs$predictor %in% rownames(eff_t) & is.finite(bs$Coefficient) &
+             bs$Coefficient > 0 & !is.na(bs$CI_low) & bs$CI_low > 0 & !is.na(bs$CI_high), ]
+  bs$robust <- ifelse(paste(bs$predictor, bs$outcome) %in% paste(repl_binomial$predictor, repl_binomial$outcome), "*", "")
+  bs$outcome <- factor(setNames(binomial_levels, binomial_outcomes)[bs$outcome], levels = binomial_levels)
+  bs$pair <- factor(bs$predictor, levels = rev(rownames(eff_t)[row_order(ht)]))  # top row of the heatmap on top
+  clamp <- function(v) pmin(pmax(v, or_axis_range[1]), or_axis_range[2])
+  dodge <- position_dodge(width = 0.6)
+  forest <- ggplot(bs, aes(clamp(Coefficient), pair, colour = outcome)) +
+    geom_vline(xintercept = 1, linetype = "dashed", colour = "grey50") +
+    geom_pointrange(aes(xmin = clamp(CI_low), xmax = clamp(CI_high)), position = dodge) +
+    geom_text(aes(label = robust), position = dodge, vjust = -0.1, size = 6, show.legend = FALSE) +
+    scale_x_log10(limits = or_axis_range) + scale_y_discrete(drop = FALSE) +
+    scale_colour_manual(values = setNames(binomial_colors, binomial_levels), drop = FALSE) +
+    labs(x = "Odds ratio, log scale (95% CI)", y = NULL, colour = "Outcome", caption = "* robust to nuclei counts") + theme_bw()
+  print(forest)
+  list(plot = ht, forest = forest, row_order = rownames(eff_t)[row_cluster$order])
+}
+
+effects_raw <- res_test$matrix_effects
+effects_raw[is.na(effects_raw)] <- 0
+effects_raw <- effects_raw[names(gaussian_outcomes_map), ]
+res_test_ordered <- res_test
+
+# Statistics from the refit (Supplementary Table 23, Robustness/robustness.Rmd, refit chunks).
+# Heatmap stars = refit FDR (one BH family over all tests with >= 10 qualifying donors, i.e. >= 10 nuclei in both
+# states; other associations are not tested); forest = Firth OR with profile-likelihood CI (an unbounded upper
+# limit is drawn truncated); purple = still P < 0.05 after adjusting for log(1 + nuclei) of both states.
+# Effects = refit coefficients (cohort term; donors in two cohorts taken from the cohort with more nuclei).
+refit_file <- "../data/robustness_results/refit_combined.tsv.gz"
+rf <- data.table::fread(refit_file) %>% mutate(predictor = gsub("_", " → ", predictor))
+fdr_m <- rf %>% filter(outcome %in% names(gaussian_outcomes_map)) %>% select(outcome, predictor, refit_fdr) %>%
+  tidyr::pivot_wider(names_from = predictor, values_from = refit_fdr) %>%
+  tibble::column_to_rownames("outcome") %>% as.matrix()
+fdr_m <- fdr_m[names(gaussian_outcomes_map), colnames(fdr_m), drop = FALSE]
+fdr_m[is.na(fdr_m)] <- 1
+keep <- colnames(fdr_m)[colSums(fdr_m < 0.05) > 0]
+eff_m <- rf %>% filter(outcome %in% names(gaussian_outcomes_map)) %>% select(outcome, predictor, refit_coef) %>%
+  tidyr::pivot_wider(names_from = predictor, values_from = refit_coef) %>%
+  tibble::column_to_rownames("outcome") %>% as.matrix()
+eff_m <- eff_m[names(gaussian_outcomes_map), keep, drop = FALSE]
+eff_m[is.na(eff_m)] <- 0
+res_test_ordered$matrix_effects <- eff_m
+res_test_ordered$matrix_pvalue  <- fdr_m[, keep, drop = FALSE]
+# Forest plot statistics from the refit; pathological AD is NIA-Reagan (ad_reagan)
+res_test_ordered$all_stats_df <- rf %>% transmute(predictor, outcome, Coefficient = refit_coef, CI_low = refit_ci_low,
+                                                  CI_high = refit_ci_high, p = refit_p, fdr = refit_fdr)
+binomial_outcomes <- c("ad_dementia_status", "ad_reagan")
+pathological_label <- "Pathological AD (NIA-Reagan)"
+rob <- rf %>% filter(eligible, refit_fdr < 0.05, nucadj_p < 0.05)
+repl_gaussian <- rob %>% filter(outcome %in% names(gaussian_outcomes_map)) %>%
+  transmute(predictor, outcome_label = unname(gaussian_outcomes_map[outcome]))
+repl_binomial <- rob %>% filter(outcome %in% binomial_outcomes) %>% select(predictor, outcome)
+repl_legend <- list(label = "+ log nuclei of both states (P < 0.05)", title = "Robust to nuclei counts")
+
+# page height grows with the number of cell pairs; page 1 heatmap, page 2 forest plot
+cairo_pdf(file = out_file("supp_fig20.pdf"), width = 10, height = max(15, 4 + 0.33 * ncol(res_test_ordered$matrix_effects)))
+res_ht_repl <- create_combined_visualization_repl(
+  res_test               = res_test_ordered,
+  repl_gaussian          = repl_gaussian,
+  repl_binomial          = repl_binomial,
+  binomial_outcomes      = binomial_outcomes,
+  binomial_levels        = c("Clinical AD diagnosis", pathological_label),
+  binomial_colors        = c("#E31A1C", "#800074"),
+  gaussian_outcomes      = names(gaussian_outcomes_map),
+  gaussian_groups_labels = gaussian_groups_map[names(gaussian_outcomes_map)],
+  gaussian_groups_levels = c("Vascular", "Pathology", "Cognition", "Genetics"),
+  group_colors           = c("Vascular" = "#1f78b4", "Pathology" = "#d95f02",
+                             "Cognition" = "#298c8c", "Genetics"  = "#6a3d9a"),
+  new_row_names          = gaussian_outcomes_map,
+  or_axis_range          = c(0.1, 10),
+  repl_legend_label      = repl_legend$label,
+  repl_legend_title      = repl_legend$title
+)
+dev.off()
+})
 ```
 
 # Session info

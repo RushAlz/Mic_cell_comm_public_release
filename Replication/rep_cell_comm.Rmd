@@ -1,15 +1,18 @@
 ---
-title: "Myeloid cell–cell communication analysis"
+title: "Myeloid cell-cell communication analysis"
 subtitle: "Cellchat results for replication"
 author:  |
- | Loren dos Santos 
- | Federal University of Parana 
- | Curitiba, PR, Brazil 
+ | Loren dos Santos
+ | Federal University of Parana
+ | Curitiba, PR, Brazil
  |
- | Katia Lopes 
- | Rush Alzheimer’s Disease Center
+ | Katia Lopes
+ | Rush Alzheimer's Disease Center
  | Chicago, IL, USA
  |
+ | Ricardo Vialle
+ | Rush Alzheimer's Disease Center
+ | Chicago, IL, USA
 date: "`r Sys.Date()`"
 output: 
  rmarkdown::html_document:
@@ -40,14 +43,14 @@ options(stringsAsFactors = FALSE)
 ```
 
 ```{r load, echo=FALSE}
-work_dir = "/pastel/Github_scripts/cell_comm_mic/"
-load("/pastel/projects/LR_Loren/scripts_450samples/check_qc_batch/mic_seurat_obj_437p_posQC.Rdata")
+work_dir = "../data/"
+load("../data/snrna_discovery/myeloid_seurat.Rdata")
 
-resources_dir = "/pastel/resources/Columbia_mic_natacha/"
+rep_mic_dir = "../data/snrna_replication/"
 
-cuimc2_mic <- readr::read_rds(paste0(resources_dir, "cuimc2_microglia.rds"))
-mit_mic <- read_rds(paste0(resources_dir, "mit_microglia.rds"))
-diversity_mic <- read_rds(paste0(resources_dir, "diversity_microglia.rds"))
+cuimc2_mic <- readr::read_rds(paste0(rep_mic_dir, "cuimc2_microglia.rds"))
+mit_mic <- read_rds(paste0(rep_mic_dir, "mit_microglia.rds"))
+diversity_mic <- read_rds(paste0(rep_mic_dir, "diversity_microglia.rds"))
 ```
 
 # N participants
@@ -59,7 +62,7 @@ CUIM2_p <- unique(cuimc2_mic@meta.data$projid)[!unique(cuimc2_mic@meta.data$proj
 # projid_CUIMC2 <- as.data.frame(unique(cuimc2_mic@meta.data$projid))
 # colnames(projid_CUIMC2) <- c("projid")
 # projid_CUIMC2$projid <- sprintf("%08d", projid_CUIMC2$projid) # Add leading zeros
-# write.table(projid_CUIMC2, file = paste0(work_dir, "replication/projid_mic_CUIMC2.txt"), quote = F, row.names = F)
+# write.table(projid_CUIMC2, file = paste0(work_dir, "replication_results/projid_mic_CUIMC2.txt"), quote = F, row.names = F)
 
 MIT_p <- unique(mit_mic@meta.data$projid)[!unique(mit_mic@meta.data$projid) %in% Discovery_p]
 Diversity_p <- unique(diversity_mic@meta.data$projid)[!unique(diversity_mic@meta.data$projid) %in% Discovery_p]
@@ -90,20 +93,20 @@ upset(upset_data_proj,
 
 # Overlap results
 ```{r load_cellchat_files}
-discovery <- read.delim(paste0(work_dir, "discovery/df_net_allcells.txt"), header = T)
+discovery <- read.delim(paste0(work_dir, "discovery_results/df_net_allcells.txt"), header = T)
 # dim(discovery)
   
-df.net_cuimc2 <- paste0(work_dir, "replication/cellchat_all_cells4rep.xlsx")
+df.net_cuimc2 <- paste0(work_dir, "replication_results/cellchat_all_cells4rep.xlsx")
 df.net_cuimc2 <- read_excel(df.net_cuimc2, sheet = "df.net_cuimc2", col_names = T)
 df.net_cuimc2 <- as.data.frame(df.net_cuimc2)
 # dim(df.net_cuimc2)
 
-df.net_mit <- paste0(work_dir, "replication/cellchat_all_cells4rep.xlsx")
+df.net_mit <- paste0(work_dir, "replication_results/cellchat_all_cells4rep.xlsx")
 df.net_mit <- read_excel(df.net_mit, sheet = "df.net_mit", col_names = T)
 df.net_mit <- as.data.frame(df.net_mit)
 # dim(df.net_mit)
 
-df.net_diversity <- paste0(work_dir, "replication/cellchat_all_cells4rep.xlsx")
+df.net_diversity <- paste0(work_dir, "replication_results/cellchat_all_cells4rep.xlsx")
 df.net_diversity <- read_excel(df.net_diversity, sheet = "df.net_diversity", col_names = T)
 df.net_diversity <- as.data.frame(df.net_diversity)
 # dim(df.net_diversity)
@@ -253,7 +256,7 @@ for (name in names(all_intersections)) {
             data.frame(pathway_name = all_intersections[[name]]))
 }
 
-saveWorkbook(wb, paste0(work_dir, "/replication/upset_results/rep_pathway_4datasets.xlsx"), overwrite = TRUE)
+saveWorkbook(wb, paste0(work_dir, "/replication_results/upset_results/rep_pathway_4datasets.xlsx"), overwrite = TRUE)
 ```
 
 ## L-R interaction  
@@ -393,7 +396,7 @@ for (name in names(all_intersections)) {
             data.frame(interaction_name = all_intersections[[name]]))
 }
 
-saveWorkbook(wb, paste0(work_dir, "/replication/upset_results/rep_interaction_4datasets.xlsx"), overwrite = TRUE)
+saveWorkbook(wb, paste0(work_dir, "/replication_results/upset_results/rep_interaction_4datasets.xlsx"), overwrite = TRUE)
 ```
 
 # Session info
