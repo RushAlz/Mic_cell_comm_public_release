@@ -1,0 +1,1528 @@
+---
+title: "Myeloid cell-cell communication analysis"
+subtitle: "Robustness checks: association refit, matched permutation runs, NMF and donor-level checks"
+author:  |
+ | Loren dos Santos
+ | Federal University of Parana
+ | Curitiba, PR, Brazil
+ |
+ | Katia Lopes
+ | Rush Alzheimer's Disease Center
+ | Chicago, IL, USA
+ |
+ | Ricardo Vialle
+ | Rush Alzheimer's Disease Center
+ | Chicago, IL, USA
+date: "`r Sys.Date()`"
+output:
+ rmarkdown::html_document:
+   theme: united
+   highlight: tango
+   code_folding: hide
+   toc: true
+   toc_float: true
+   df_print: paged
+   smooth_scroll: true
+   number_sections: false
+   self_contained: true
+---
+
+```{r setup, echo=FALSE}
+knitr::opts_chunk$set(warning = FALSE, message = FALSE, fig.align = "center")
+SO <- "../data/robustness_results/"
+DC <- paste0(SO, "donor_checks/")
+M  <- paste0(SO, "mic15_16/")
+```
+```{r load.packages, echo=FALSE, message=FALSE, results='hide', warning=FALSE}
+library(dplyr)
+library(ggplot2)
+library(data.table)
+```
+
+```{js zoom-jquery, echo = FALSE}
+ $(document).ready(function() {
+    $('body').prepend('<div class=\"zoomDiv\"><img src=\"\" class=\"zoomImg\"></div>');
+    $('img:not(.zoomImg)').click(function() {
+      $('.zoomImg').attr('src', $(this).attr('src')).css({width: '100%'});
+      $('.zoomDiv').css({opacity: '1', width: 'auto', border: '1px solid white', borderRadius: '5px', position: 'fixed', top: '50%', left: '50%', marginRight: '-50%', transform: 'translate(-50%, -50%)', boxShadow: '0px 0px 50px #888888', zIndex: '50', overflow: 'auto', maxHeight: '100%'});
+    });
+    $('img.zoomImg').click(function() {
+      $('.zoomDiv').css({opacity: '0', width: '0%'});
+    });
+  });
+```
+
+```{r Helper Functions, echo = FALSE}
+createDT <- function(DF, caption="", scrollY=500){
+  data <- DT::datatable(DF, caption=caption,
+    extensions =  'Buttons',
+    options = list( dom = 'Bfrtip',
+                    buttons = c('copy', 'csv', 'excel', 'pdf', 'print'),
+                    scrollY = scrollY, scrollX=T, scrollCollapse = T, paging = F,
+                      columnDefs = list(list(className = 'dt-center', targets = "_all"))
+    )
+  )
+   return(data)
+}
+```
+
+# Data input
+Each step reads the per-participant CellChat networks, the Seurat metadata and the phenotypes under `data/` (main
+README) and writes to `../data/robustness_results/`. The step chunks are not evaluated when the report is knitted; the saved
+outputs are read.
+
+# Association refit
+Every sender-receiver strength is tested against each trait (age at death, sex and education as covariates) in
+each cohort and in the four combined (cohort as a covariate), and again with the log nuclei counts of the sender
+and receiver as covariates (`nucadj`). Eligible: >= 10 qualifying donors.
+
+The per-participant networks, de-duplicated across cohorts, and the nuclei per participant and state:
+
+```{r refit_data, eval=F}
+# Refit of the donor-level CellChat-trait associations (Supplementary Tables 16 and 23).
+# Reads the per-donor CellChat networks, Seurat metadata and phenotypes under data/; writes to data/robustness_results/.
+#
+# For every cell pair x outcome, in the discovery donors (Table 16) and in the four cohorts combined (Table 23):
+#   orig_*    the model of the per-donor association analysis (run_module_trait_association_fast,
+#             Discovery/run_regressions_v5_adjcov.R): outcome ~ strength_z + age_death + msex + educ; linear with
+#             the outcome z-scored, or Firth logistic (odds ratio per SD).
+#   refit_*   + cohort (combined only); binary outcomes with profile-likelihood CI and penalized-LR P (consistent
+#             with each other, Heinze & Schemper 2002); FDR only over associations with >= 10 qualifying donors
+#             (>= 10 nuclei in both states; filterCommunication(min.cells = 10) gives the others zero strength).
+#   nucadj_*  refit + log(1 + nuclei) of the pair's states (how much of the association is cell abundance).
+#
+# The donor-level and Mic.15/Mic.16 chunks below reuse the data and functions of the refit chunks; run them first.
+# Sets: discovery, combined, and each replication cohort on its own (per-cohort replication of Fig 6).
+# The nuclei counts are cached in data/robustness_results/; delete the cache to recount from the Seurat objects.
+
+suppressPackageStartupMessages({ library(dplyr); library(tidyr) })
+out_dir <- "../data/robustness_results/"  # run_set() writes here
+dir.create(out_dir, FALSE, TRUE)
+cores   <- 4
+
+# Per-donor networks, de-duplicated across cohorts as in Replication/cellchat_by_donor_downstream_COMBINED.Rmd
+by_donor <- c(Discovery             = "../data/cellchat_by_donor/discovery/",
+              Replication_CUIMC2    = "../data/cellchat_by_donor/replication/cellchat_by_donor_cuimc2filt/",
+              Replication_Diversity = "../data/cellchat_by_donor/replication/cellchat_by_donor_diversity2filt/",
+              Replication_MIT       = "../data/cellchat_by_donor/replication/cellchat_by_donor_MIT2filt/")
+read_weights <- function(dir) {
+  f <- list.files(dir, "^df_weights.*\\.tsv\\.gz$", full.names = TRUE)
+  f <- f[!grepl("pre_filt_", f)]
+  data.table::rbindlist(lapply(f, data.table::fread)) %>% mutate(projid = sprintf("%08d", as.integer(projid)))
+}
+w_raw <- bind_rows(lapply(names(by_donor), function(k) read_weights(by_donor[[k]]) %>% mutate(dataset = k)))
+keep <- w_raw %>% group_by(projid, dataset) %>% reframe(count = n(), sum_weight = sum(weight, na.rm = TRUE)) %>%
+  group_by(projid) %>% arrange(projid, desc(count), desc(sum_weight)) %>% slice_head(n = 1) %>% ungroup()
+# The per-donor association analysis keeps the copy with the most interactions / highest summed strength, i.e. it
+# selects on the predictor. orig_* keeps that rule; refit_* and nucadj_* use the rule below.
+w_comb_orig <- w_raw %>% semi_join(keep, by = c("projid", "dataset"))  # discovery uses all its donors
+
+# Nuclei per donor and state (cached)
+nuc_file <- "../data/robustness_results/nuclei_per_donor_state_4cohorts.tsv.gz"
+if (!file.exists(nuc_file)) {
+  count_states <- function(obj, col) {
+    obj@meta.data %>%
+      transmute(projid = sprintf("%08d", as.integer(as.character(projid))), state = as.character(.data[[col]])) %>%
+      count(projid, state)
+  }
+  load("../data/snrna_discovery/myeloid_seurat.Rdata")
+  nuc <- count_states(seurat_obj_437p, "state") %>% mutate(dataset = "Discovery")
+  rm(seurat_obj_437p)
+  gc(verbose = FALSE)
+  rep_files <- c(Replication_CUIMC2 = "cuimc2", Replication_Diversity = "diversity", Replication_MIT = "mit")
+  for (k in names(rep_files)) {
+    obj <- readr::read_rds(paste0("../data/snrna_replication/", rep_files[[k]], "_microglia.rds"))
+    nuc <- bind_rows(nuc, count_states(obj, "predicted.state") %>% mutate(dataset = k))  # CellChat group.by
+    rm(obj)
+    gc(verbose = FALSE)
+  }
+  data.table::fwrite(nuc, nuc_file, sep = "\t")
+}
+nuc <- data.table::fread(nuc_file, colClasses = c(projid = "character"))
+# De-duplication for refit_* and nucadj_*: keep the copy from the cohort with more microglial nuclei for that donor (independent of
+# the networks and the outcomes); ties go to Discovery, then to the cohort listed first in by_donor.
+tot <- nuc %>% group_by(projid, dataset) %>% summarise(total = sum(n), .groups = "drop")
+keep_new <- w_raw %>% distinct(projid, dataset) %>% left_join(tot, by = c("projid", "dataset")) %>%
+  mutate(total = coalesce(as.numeric(total), 0), rank = match(dataset, names(by_donor))) %>%
+  group_by(projid) %>% arrange(desc(total), rank, .by_group = TRUE) %>% slice_head(n = 1) %>% ungroup()
+w_comb <- w_raw %>% semi_join(keep_new, by = c("projid", "dataset"))
+
+n_of <- function(ids, ds, st) {  # nuclei of state st for each (projid, dataset); 0 when absent
+  m <- nuc %>% filter(state == st)
+  v <- m$n[match(paste(ids, ds), paste(m$projid, m$dataset))]
+  ifelse(is.na(v), 0, v)
+}
+```
+
+Phenotypes and outcomes:
+
+```{r refit_pheno, eval=F}
+# Phenotypes and outcomes, as in Discovery/cellchat_by_donor_downstream.Rmd
+covariates <- c("age_death", "msex", "educ")
+pheno_list <- c(setNames(rep("gaussian", 11), c("cogng_demog_slope", "cogng_path_slope", "tangsqrt_est_8reg",
+                "amylsqrt_est_8reg", "gpath", "tdp_st4", "HIP_SCL_MID", "CAA_4GP", "cvda_4gp2", "arteriol_scler",
+                "apoe_count4")), ad_dementia_status = "binomial", ad_reagan = "binomial")
+pheno <- readRDS("../data/phenotypes/rosmap_basic_phenotypes.rds") %>%
+  mutate(projid = sprintf("%08d", as.integer(as.character(projid))),
+         apoe_count4 = stringr::str_count(apoe_genotype, "4"))
+# Pathological AD = dichotomized NIA-Reagan, the grouping of the pooled AD vs control comparison: the paper's
+# ad_reagan (snrna_phenotypes.Rdata, discovery) where present, otherwise NIA-Reagan score 1-2 (the phenotype release
+# used here gives 269 instead of 274 AD in discovery, hence the paper's file first).
+e <- new.env()
+suppressWarnings(load("../data/phenotypes/snrna_phenotypes.Rdata", envir = e))
+reagan_paper <- e$pheno %>%
+  transmute(projid = sprintf("%08d", as.integer(as.character(projid))),
+            ad_reagan_paper = as.integer(as.logical(ad_reagan))) %>%
+  distinct(projid, .keep_all = TRUE)
+pheno <- pheno %>%
+  mutate(ad_reagan = ifelse(is.na(niareagansc), NA_integer_, as.integer(niareagansc %in% 1:2))) %>%
+  left_join(reagan_paper, by = "projid") %>%
+  mutate(ad_reagan = coalesce(ad_reagan_paper, ad_reagan)) %>%
+  select(-ad_reagan_paper)
+```
+
+One association, and one set of associations (`run_set()`):
+
+```{r refit_functions, eval=F}
+# One association
+fit_one <- function(d, y, family, terms) {
+  f <- reformulate(terms, response = "y")
+  if (family == "binomial") {
+    # term 2 = strength_z: profile CI and penalized-LR P; if the profile does not converge, retry with more
+    # iterations, then keep the penalized-LR P (from the nested fit, which needs no profile) with a Wald CI
+    # (profile = 0 marks those rows)
+    m <- tryCatch(logistf::logistf(f, data = d, pl = TRUE, plconf = 2), error = function(e)
+      tryCatch(logistf::logistf(f, data = d, pl = TRUE, plconf = 2,
+                                control = logistf::logistf.control(maxit = 1000, maxstep = 1),
+                                plcontrol = logistf::logistpl.control(maxit = 1000, maxstep = 1)), error = function(e) NULL))
+    prof <- !is.null(m)
+    p <- if (prof) unname(m$prob[2]) else {
+      m <- logistf::logistf(f, data = d, pl = FALSE)
+      m0 <- logistf::logistf(reformulate(terms[-1], response = "y"), data = d, pl = FALSE)
+      unname(anova(m, m0, method = "PLR")$pval)
+    }
+    b <- unname(coef(m)[2])
+    c(coef = exp(b), log_coef = b, ci_low = exp(m$ci.lower[[2]]), ci_high = exp(m$ci.upper[[2]]),
+      p = p, profile = as.numeric(prof))
+  } else {
+    co <- summary(lm(f, data = d %>% mutate(y = as.numeric(scale(y)))))$coefficients
+    ci <- co[2, 1] + c(-1, 1) * qt(0.975, nrow(d) - length(terms) - 1) * co[2, 2]
+    c(coef = co[2, 1], log_coef = co[2, 1], ci_low = ci[1], ci_high = ci[2], p = co[2, 4], profile = NA)
+  }
+}
+na_fit <- c(coef = NA, log_coef = NA, ci_low = NA, ci_high = NA, p = NA, profile = NA)
+safe <- function(...) tryCatch(fit_one(...), error = function(e) na_fit)
+
+zscore <- function(w) w %>% filter(!is.na(weight)) %>% group_by(source, target) %>%
+  mutate(strength_z = as.numeric(scale(weight))) %>% ungroup()
+pair_data <- function(w, s, r) w %>% filter(source == s, target == r) %>% select(projid, dataset, strength_z) %>%
+  mutate(n_s = n_of(projid, dataset, s), n_r = n_of(projid, dataset, r),
+         ln_s = log1p(n_s), ln_r = log1p(n_r), cohort = factor(dataset)) %>%
+  inner_join(pheno[, c("projid", covariates, names(pheno_list))], by = "projid")
+
+run_set <- function(set) {
+  # a cohort on its own (discovery or one replication cohort: all its donors with a network, as the per-cohort
+  # analyses of the paper) or the four cohorts combined (de-duplicated)
+  disc_ids <- unique(w_raw$projid[w_raw$dataset == "Discovery"])
+  # a replication cohort excludes donors also in discovery, as the paper's per-cohort analyses (Diversity has one)
+  w  <- zscore(if (set == "combined") w_comb else if (set == "discovery") w_raw %>% filter(dataset == "Discovery")
+               else w_raw %>% filter(dataset == set, !projid %in% disc_ids))
+  w0 <- if (set == "combined") zscore(w_comb_orig) else w  # donors of the paper's model (orig_*)
+  pairs <- full_join(w %>% distinct(source, target), w0 %>% distinct(source, target), by = c("source", "target"))
+  res <- parallel::mclapply(seq_len(nrow(pairs)), mc.cores = cores, FUN = function(i) {
+    s <- pairs$source[i]
+    r <- pairs$target[i]
+    dp  <- pair_data(w, s, r)
+    dp0 <- if (identical(w0, w)) dp else pair_data(w0, s, r)
+    bind_rows(lapply(names(pheno_list), function(o) {
+      fam <- pheno_list[[o]]
+      prep <- function(x) {
+        x <- x[complete.cases(x[, c(o, covariates, "strength_z")]), ] %>% mutate(y = .data[[o]])
+        if (fam == "binomial") x$y <- as.integer(as.character(x$y) %in% c("1", "TRUE"))
+        x
+      }
+      d <- prep(dp)
+      d0 <- prep(dp0)
+      base <- c("strength_z", covariates)
+      coh <- if (set == "combined" && n_distinct(d$cohort) > 1) "cohort" else character(0)
+      nuc_terms <- if (s == r) "ln_s" else c("ln_s", "ln_r")
+      fits <- function(x) nrow(x) > length(base) + 2 && (fam == "gaussian" || length(unique(x$y)) == 2)
+      ok <- fits(d)
+      a  <- if (fits(d0)) safe(d0, "y", fam, base) else na_fit
+      b  <- if (ok) safe(d, "y", fam, c(base, coh)) else na_fit
+      cn <- if (ok) safe(d, "y", fam, c(base, coh, nuc_terms)) else na_fit
+      tibble(predictor = paste0(s, "_", r), outcome = o, outcome_type = fam, n = nrow(d), n_orig = nrow(d0),
+             n_qualifying = sum(d$n_s >= 10 & d$n_r >= 10),
+             n_cohorts = n_distinct(d$cohort),
+             !!!setNames(as.list(a), paste0("orig_", names(a))),
+             !!!setNames(as.list(b), paste0("refit_", names(b))),
+             !!!setNames(as.list(cn), paste0("nucadj_", names(cn))))
+    }))
+  })
+  res <- bind_rows(res) %>%
+    mutate(eligible = n_qualifying >= 10,
+           orig_fdr = p.adjust(orig_p, "BH"),  # over all tests, as in the per-donor association analysis
+           refit_fdr = ifelse(eligible, p.adjust(ifelse(eligible, refit_p, NA), "BH"), NA),
+           nucadj_fdr = ifelse(eligible, p.adjust(ifelse(eligible, nucadj_p, NA), "BH"), NA))
+  data.table::fwrite(res, file.path(out_dir, paste0("refit_", set, ".tsv.gz")), sep = "\t")
+  res
+}
+```
+
+The refit of discovery, the four combined and each replication cohort:
+
+```{r refit_run, eval=F}
+run_set("discovery")
+run_set("combined")
+for (k in setdiff(names(by_donor), "Discovery")) run_set(k)  # refit_<cohort>.tsv.gz
+```
+
+Number of tested and significant associations per dataset and trait:
+
+```{r refit_summary}
+sets <- c("discovery", "Replication_CUIMC2", "Replication_MIT", "Replication_Diversity", "combined")
+refit <- bind_rows(lapply(sets, function(s) fread(paste0(SO, "refit_", s, ".tsv.gz")) %>% mutate(set = s)))
+refit %>%
+  filter(eligible) %>%
+  group_by(set, outcome) %>%
+  summarise(tested = n(),
+            `FDR < 0.05` = sum(refit_fdr < 0.05, na.rm = TRUE),
+            `FDR < 0.05, nuclei adjusted` = sum(nucadj_fdr < 0.05, na.rm = TRUE),
+            .groups = "drop") %>%
+  createDT()
+```
+
+## Supplementary Table 16
+Associations with FDR < 0.05 in Discovery (read from
+`output/tables/supp_table16_refit_discovery_association_stats.tsv`):
+
+```{r table16}
+fread("../output/tables/supp_table16_refit_discovery_association_stats.tsv") %>%
+  filter(fdr < 0.05) %>%
+  arrange(fdr) %>%
+  createDT()
+```
+
+## Supplementary Table 23
+Associations with FDR < 0.05 in the combined datasets (read from
+`output/tables/supp_table23_refit_combined_association_stats.tsv`):
+
+```{r table23}
+fread("../output/tables/supp_table23_refit_combined_association_stats.tsv") %>%
+  filter(fdr < 0.05) %>%
+  arrange(fdr) %>%
+  createDT()
+```
+
+# Matched permutation runs (Fig 4)
+The AD and CT count and strength matrices of the 1,000 runs with nuclei matched between AD and CT, in one file
+(`../data/robustness_results/matched_runs_count_weight.rds`, read by the `fig4` chunk in Figures and tables).
+
+```{r matched_runs, eval=F}
+# Combines the AD and CT count/strength matrices of the 1,000 runs with nuclei matched between AD and CT
+# (Discovery/cellchat_perm_run.R) into one file, data/robustness_results/matched_runs_count_weight.rds, used by
+# the fig4 chunk (Figures and tables section; Fig 4). A run with a <run>count_weight.rds is read from it; the others are
+# extracted from the run's .RData as in Discovery/cellchat_discovery_permutationTest_ADvsCT.Rmd.
+suppressPackageStartupMessages(library(dplyr))
+dir <- "../data/discovery_results/cellchat_perm/cellchat_perm_match_cells_runs"
+out <- "../data/robustness_results/matched_runs_count_weight.rds"
+files <- list.files(dir, pattern = "_seed[0-9]+\\.RData$", full.names = TRUE)
+melt_group <- function(e, mat, value) bind_rows(
+  reshape2::melt(e$res_CT[[mat]]) %>% mutate(seed = e$SEED, group = "CT"),
+  reshape2::melt(e$res_AD[[mat]]) %>% mutate(seed = e$SEED, group = "AD")) %>%
+  setNames(c("source", "target", value, "seed", "group"))
+one_run <- function(f) {
+  cw <- sub("\\.RData$", "count_weight.rds", f)
+  if (file.exists(cw)) return(readRDS(cw))  # already extracted
+  e <- new.env(); load(f, envir = e)
+  res <- melt_group(e, "count_mat", "n_interactions") %>%
+    left_join(melt_group(e, "weight_mat", "total_strength"), by = c("source", "target", "seed", "group"))
+  rm(e)
+  gc(verbose = FALSE)
+  res
+}
+all <- bind_rows(lapply(files, one_run))
+saveRDS(all, out)
+```
+
+# NMF: number of patterns and stability (Supplementary Figures S9, S10, S12)
+
+Packages, settings (from `../setup.R`), and the number of runs:
+
+```{r nmf_setup, eval=F}
+# NMF communication-pattern checks (Supplementary Figures S9, S10 and S12).
+# Reads the saved CellChat objects under data/; writes to data/robustness_results/nmf/.
+#
+#   1. k = 6 vs k = 4 (all nuclei, cellchat_437p, outgoing and incoming): river plots side by side, contributions,
+#      cross-tab of each state's and pathway's top pattern at k = 4 vs k = 6, adjusted Rand index (ARI).
+#   2. selectK for the AD and the control networks (cellchat_AD, cellchat_CT; outgoing and incoming):
+#      the plots with the chosen k marked, and the cophenetic / silhouette scores.
+#   3. Stability of the chosen patterns, every object and direction: ARI of the state and pathway assignments
+#      vs the published run, for 10 random NMF starts at the chosen k and for k - 1 and k + 1.
+#
+# The published run is identifyCommunicationPatterns() at the chosen k (all 4/4, AD 4/4, CT 6/4 outgoing/incoming;
+# supp_table07/08/11-14 chunks). identifyCommunicationPatterns() starts NMF from the deterministic nndsvd seed;
+# stability is checked with the same factorization (NMF::nmf, method "lee", same input matrix and scaling) from random
+# starts. run_nmf(seed = "nndsvd") reproduces identifyCommunicationPatterns().
+# A state's / pathway's pattern is the one it contributes most to, as in the river plots (alluvial_wrapper in
+# setup.R), without the 0.4 display cutoff; the top contribution is kept in the tables so the cutoff can be applied.
+#
+# selectK (AD and CT networks; 30 runs per k = CellChat's default, as in the supp_fig06/08 chunks) is the slow part.
+
+source("../setup.R") # paths (disc_dir), save_tsv(), pdf(), alluvial_wrapper()
+# The NMF outputs go to ../data/robustness_results/nmf/ (save_tsv() writes through out_file())
+nmf_dir <- "../data/robustness_results/nmf"
+dir.create(nmf_dir, showWarnings = FALSE, recursive = TRUE)
+out_file <- function(name) file.path(nmf_dir, name)
+library(CellChat)
+library(NMF)
+library(ggalluvial) # netAnalysis_river() needs it attached (supp_fig13 chunk of Discovery/cellchat_discovery_ADvsCT.Rmd)
+
+seeds   <- 1:10
+nrun    <- 30
+do_selk <- c("AD", "CT")
+# 4 cores for the parallel NMF runs inside selectK. Results do not depend on it: numeric seeds give one RNG stream per run.
+doParallel::registerDoParallel(cores = 4)
+nmf.options(pbackend = NULL)
+```
+
+Helpers: the NMF run, top pattern per state/pathway and the agreement between runs:
+
+```{r nmf_helpers, eval=F}
+# Helpers
+# Same factorization as identifyCommunicationPatterns() (CellChat 2.x), from the input matrix it stores in
+# netP$pattern[[direction]]$data; returns the same long tables as its netP$pattern[[direction]]$pattern.
+run_nmf <- function(data0, k, seed) {
+  data <- data0[rowSums(data0) != 0, ]
+  fit <- NMF::nmf(data, rank = k, method = "lee", seed = seed)
+  W <- CellChat:::scaleMat(fit@fit@W, "r1")
+  H <- CellChat:::scaleMat(fit@fit@H, "c1")
+  colnames(W) <- rownames(H) <- paste0("Pattern ", seq_len(k))
+  list(cell      = setNames(as.data.frame(as.table(W)), c("CellGroup", "Pattern", "Contribution")),
+       signaling = setNames(as.data.frame(as.table(H)), c("Pattern", "Signaling", "Contribution")))
+}
+# Long contributions of one run (both units) with the run's labels
+contributions <- function(pat, ...) {
+  d <- rbind(data.frame(unit = "state",   name = as.character(pat$cell$CellGroup),
+                        pattern = as.character(pat$cell$Pattern), contribution = pat$cell$Contribution),
+             data.frame(unit = "pathway", name = as.character(pat$signaling$Signaling),
+                        pattern = as.character(pat$signaling$Pattern), contribution = pat$signaling$Contribution))
+  cbind(data.frame(...), d) # run labels first
+}
+# Top pattern of each state / pathway in each run (first on ties; NA when all its contributions are NaN)
+top_pattern <- function(contrib) {
+  key <- setdiff(names(contrib), c("pattern", "contribution")) # run labels + unit + name
+  d <- contrib[order(-contrib$contribution), ]
+  d <- d[!duplicated(d[key]), ]
+  d$pattern[is.na(d$contribution)] <- NA
+  d[do.call(order, d[key]), ]
+}
+ari <- function(a, b) {
+  tab <- table(a, b)
+  pairs <- function(x) sum(choose(x, 2))
+  s <- pairs(tab)
+  sa <- pairs(rowSums(tab))
+  sb <- pairs(colSums(tab))
+  e <- sa * sb / choose(sum(tab), 2)
+  (s - e) / ((sa + sb) / 2 - e)
+}
+# Share of units in the same pattern after the best one-to-one relabelling (same k only; random starts permute labels)
+perms <- function(v) if (length(v) <= 1) list(v) else
+  unlist(lapply(seq_along(v), function(i) lapply(perms(v[-i]), function(p) c(v[i], p))), recursive = FALSE)
+matched_share <- function(a, b, k) {
+  lv <- paste0("Pattern ", seq_len(k))
+  tab <- table(factor(a, lv), factor(b, lv))
+  max(vapply(perms(seq_len(k)), function(p) sum(tab[cbind(seq_len(k), p)]), 0)) / length(a)
+}
+# Agreement of each run with the reference run, per unit
+compare_runs <- function(top, ref_run = "published") {
+  ref <- top[top$run == ref_run, c("unit", "name", "pattern")]
+  k_ref <- top$k[top$run == ref_run][1]
+  do.call(rbind, lapply(split(top[top$run != ref_run, ], ~ run + unit, drop = TRUE), function(d) {
+    m <- merge(ref, d, by = c("unit", "name"), suffixes = c(".ref", ""))
+    m <- m[!is.na(m$pattern.ref) & !is.na(m$pattern), ]
+    data.frame(object = d$object[1], direction = d$direction[1], run = d$run[1], k = d$k[1], seed = d$seed[1],
+               unit = d$unit[1], k_published = k_ref, n = nrow(m), ari = ari(m$pattern.ref, m$pattern),
+               matched_share = if (d$k[1] == k_ref) matched_share(m$pattern.ref, m$pattern, k_ref) else NA)
+  }))
+}
+# Which k = 4 patterns the k = 6 patterns come from: one row per (k4 pattern, k6 pattern) with its members
+crosstab <- function(top, run_a, run_b) {
+  a <- top[top$run == run_a, ]
+  b <- top[top$run == run_b, ]
+  m <- merge(a[c("object", "direction", "unit", "name", "pattern")], b[c("unit", "name", "pattern")],
+             by = c("unit", "name"), suffixes = c(paste0(".", run_a), paste0(".", run_b)))
+  keys <- c("object", "direction", "unit", paste0("pattern.", c(run_a, run_b)))
+  aggregate(m["name"], m[keys], function(x) paste(sort(x), collapse = ","), drop = TRUE) |>
+    transform(n = lengths(strsplit(name, ",")))
+}
+```
+
+selectK, the published run, random starts and k - 1 / k + 1, one object at a time:
+
+```{r nmf_fit, eval=F}
+# Objects and the chosen k (supp_fig07/09 and supp_table07/08/11-14 chunks)
+objects <- list(
+  all = list(file = "cellchat_437p.Rdata", name = "cellchat_437p", k = c(outgoing = 4, incoming = 4), extra_k = 6),
+  AD  = list(file = "cellchat_AD.Rdata",   name = "cellchat_AD",   k = c(outgoing = 4, incoming = 4)),
+  CT  = list(file = "cellchat_CT.Rdata",   name = "cellchat_CT",   k = c(outgoing = 6, incoming = 4)))
+
+all_contrib <- list(); selk <- list(); rivers <- list()
+for (o in names(objects)) {
+  cfg <- objects[[o]]
+  env <- new.env()
+  load(paste0(disc_dir, cfg$file), envir = env)
+  obj <- get(cfg$name, envir = env)
+  rm(env)
+  stored <- obj@netP$pattern # patterns saved with the object (the last identifyCommunicationPatterns call in its Rmd)
+  for (dirn in c("outgoing", "incoming")) {
+    k <- cfg$k[[dirn]]
+    if (o %in% do_selk) {
+      p <- selectK(obj, pattern = dirn, nrun = nrun)
+      # Numeric x axis, as in the supp_fig06 chunk of Discovery/cellchat_discovery_allcells.Rmd: with k as a factor the points can be drawn one tick off their k
+      p$data$k <- as.numeric(as.character(p$data$k))
+      selk[[paste(o, dirn)]] <- p + scale_x_continuous(breaks = 2:10, limits = c(2, 10)) +
+        geom_vline(xintercept = k, linetype = "dashed", colour = "grey50") + labs(title = paste(o, dirn, "| chosen k =", k))
+    }
+    obj <- identifyCommunicationPatterns(obj, pattern = dirn, k = k, slot.name = "netP", heatmap.show = FALSE)
+    data0 <- obj@netP$pattern[[dirn]]$data
+    runs <- list(contributions(obj@netP$pattern[[dirn]]$pattern, run = "published", k = k, seed = "nndsvd"))
+    sp <- stored[[dirn]]$pattern
+    runs <- c(runs, list(contributions(sp, run = "stored_in_object", k = nlevels(factor(sp$cell$Pattern)), seed = NA)))
+    for (s in seeds) runs <- c(runs, list(contributions(run_nmf(data0, k, s), run = paste0("seed_", s), k = k, seed = s)))
+    for (kk in setdiff(c(k - 1, k + 1, cfg$extra_k), c(1, k)))
+      runs <- c(runs, list(contributions(run_nmf(data0, kk, "nndsvd"), run = paste0("k", kk), k = kk, seed = "nndsvd")))
+    if (!is.null(cfg$extra_k)) { # river plots, published k next to extra k, as in the supp_fig13 chunk of Discovery/cellchat_discovery_ADvsCT.Rmd
+      rivers[[dirn]] <- lapply(c(k, cfg$extra_k), function(kk) {
+        x <- identifyCommunicationPatterns(obj, pattern = dirn, k = kk, slot.name = "netP", heatmap.show = FALSE)
+        alluvial_wrapper(x, pattern_name = dirn, slot_name = "netP", cutoff_value = 0.4)$plot
+      })
+    }
+    all_contrib[[paste(o, dirn)]] <- cbind(object = o, direction = dirn, do.call(rbind, runs))
+  }
+  rm(obj, stored, data0) # one object in memory at a time
+  gc(verbose = FALSE)
+}
+```
+
+Tables and plots:
+
+```{r nmf_save, eval=F}
+contrib <- do.call(rbind, all_contrib)
+rownames(contrib) <- NULL
+top <- top_pattern(contrib)
+agree <- do.call(rbind, lapply(split(top, ~ object + direction, drop = TRUE), compare_runs))
+rownames(agree) <- NULL
+save_tsv(contrib, "nmf_contributions.tsv.gz")
+save_tsv(top, "nmf_assignments.tsv")
+save_tsv(agree, "nmf_agreement_vs_published.tsv")
+xt <- do.call(rbind, lapply(split(top[top$object == "all", ], ~ direction, drop = TRUE), crosstab,
+                            run_a = "published", run_b = paste0("k", objects$all$extra_k)))
+save_tsv(xt, "nmf_all_k4_vs_k6_crosstab.tsv")
+
+scores <- do.call(rbind, lapply(names(selk), function(n) {
+  d <- selk[[n]]$data
+  on <- strsplit(n, " ")[[1]]
+  data.frame(object = on[1], direction = on[2], chosen_k = objects[[on[1]]]$k[[on[2]]], k = d$k,
+             measure = d$Measure, score = d$score)
+}))
+save_tsv(scores, "nmf_selectK_scores.tsv")
+pdf(out_file("nmf_selectK.pdf"), width = 16, height = 4 * ceiling(length(selk) / 2))
+print(wrap_plots(selk, ncol = 2))
+dev.off()
+pdf(out_file("nmf_all_k4_vs_k6_river.pdf"), width = 20, height = 12)
+for (d in names(rivers)) # titles via the ggarrange labels, as in the supp_fig13 chunk of Discovery/cellchat_discovery_ADvsCT.Rmd (netAnalysis_river keeps its own title)
+  print(ggpubr::ggarrange(plotlist = rivers[[d]], nrow = 1,
+                          labels = paste0("all nuclei ", d, ", k = ", c(objects$all$k[[d]], objects$all$extra_k))))
+dev.off()
+```
+
+Cophenetic and silhouette scores by number of patterns (dashed line: the chosen k):
+
+```{r nmf_plot, fig.width=9, fig.height=5}
+sk <- fread(paste0(SO, "nmf/nmf_selectK_scores.tsv"))
+ggplot(sk, aes(k, score, colour = measure)) +
+  geom_line() +
+  geom_point(size = 1) +
+  geom_vline(aes(xintercept = chosen_k), linetype = 2, colour = "grey50") +
+  facet_grid(measure ~ paste(object, direction), scales = "free_y") +
+  theme_bw() +
+  theme(legend.position = "none")
+```
+
+Agreement (adjusted Rand index) of the patterns with other numbers of patterns and seeds:
+
+```{r nmf_ari}
+createDT(fread(paste0(SO, "nmf/nmf_agreement_vs_published.tsv")))
+```
+
+# L-R pairs in the per-participant networks
+The L-R pairs found in the per-participant networks of the four cohorts, the input of the spatial analysis.
+
+```{r lr_by_donor_run, eval=F}
+# Per-donor CellChat L-R lists, for the full list of L-R pairs tested in space (Supplementary Table 25).
+# Reads the per-donor networks written by Discovery/run_cellchat_by_donor.R (df_net_LR_<projid>.tsv.gz, after
+# filterCommunication(min.cells = 10)) for the discovery cohort and the three replication cohorts, the same directories
+# as the refit chunks. Writes to data/robustness_results/:
+#   lr_by_donor.tsv.gz          one row per cohort x donor x source x target x L-R (prob, pval, pathway)
+#   lr_by_donor_summary.tsv     one row per cohort x L-R: donors with the L-R (any cell pair; and P < 0.05), donors in
+#                               the cohort, microglia-microglia only counts, pathway, ligand, receptor
+suppressPackageStartupMessages({ library(dplyr); library(data.table) })
+out_dir <- "../data/robustness_results/"
+by_donor <- c(Discovery             = "../data/cellchat_by_donor/discovery/",
+              Replication_CUIMC2    = "../data/cellchat_by_donor/replication/cellchat_by_donor_cuimc2filt/",
+              Replication_Diversity = "../data/cellchat_by_donor/replication/cellchat_by_donor_diversity2filt/",
+              Replication_MIT       = "../data/cellchat_by_donor/replication/cellchat_by_donor_MIT2filt/")
+KEEP <- c("source", "target", "ligand", "receptor", "prob", "pval", "interaction_name", "interaction_name_2", "pathway_name", "projid")
+
+read_net <- function(dir, cohort) {
+  f <- list.files(dir, "^df_net_LR_.*\\.tsv\\.gz$", full.names = TRUE)
+  f <- f[!grepl("pre_filt_", f)]
+  n_donors <- length(list.files(dir, "^df_weights_.*\\.tsv\\.gz$"))
+  d <- rbindlist(lapply(f, function(x) {
+    z <- fread(x)
+    if (nrow(z)) z[, intersect(KEEP, names(z)), with = FALSE] else NULL
+  }), fill = TRUE)
+  d[, projid := sprintf("%08d", as.integer(projid))][, cohort := cohort][]
+  attr(d, "n_donors") <- n_donors
+  d
+}
+nets <- lapply(names(by_donor), function(k) read_net(by_donor[[k]], k)); names(nets) <- names(by_donor)
+all_ <- rbindlist(nets, fill = TRUE)
+fwrite(all_, file.path(out_dir, "lr_by_donor.tsv.gz"), sep = "\t")
+
+mic <- function(x) grepl("^Mic", x)
+summ <- rbindlist(lapply(names(nets), function(k) {
+  d <- nets[[k]]
+  d[, .(ligand = ligand[1], receptor = receptor[1], pathway = pathway_name[1],
+        donors_any = uniqueN(projid), donors_p05 = uniqueN(projid[pval < 0.05]),
+        donors_mic_mic = uniqueN(projid[mic(source) & mic(target)]), n_links = .N),
+    by = .(interaction_name, interaction_name_2)][, `:=`(cohort = k, donors_in_cohort = attr(d, "n_donors"))]
+}))
+setcolorder(summ, c("cohort", "interaction_name", "interaction_name_2"))
+fwrite(summ[order(cohort, -donors_any)], file.path(out_dir, "lr_by_donor_summary.tsv"), sep = "\t")
+```
+
+```{r lr_by_donor}
+createDT(fread(paste0(SO, "lr_by_donor_summary.tsv")))
+```
+
+# Donor-level checks
+
+Settings and AD status (needs the `refit_data`, `refit_pheno` and `refit_functions` chunks; this chunk changes `out_dir` and `pheno_list`; rerun those chunks before `refit_run`):
+
+```{r donor_checks_setup, eval=F}
+# Donor-level checks on the data of the association refit (refit chunks above).
+# Writes to data/robustness_results/donor_checks/.
+#   A. mid-frontal (the sampled region) tangles and amyloid vs the 8-region summaries
+#   B. NIA-Reagan (pooled AD vs control grouping) vs NIA-AA ADNC (per-donor outcome): agreement per cohort
+#   C. donor-level AD test for every cell pair: strength ~ AD + covariates (+ log nuclei of both states),
+#      the donor-level counterpart of the Fig 4 resampling (discovery donors)
+#   D. participant flow: donors per cohort with nuclei, networks, after de-duplication, per outcome
+# Run after the refit chunks (it reuses the nuclei-count cache).
+
+out_main <- "../data/robustness_results/"
+dc_out <- "../data/robustness_results/donor_checks"
+dir.create(dc_out, FALSE, TRUE)
+out_dir <- dc_out  # run_set() below writes here, not over the main refit
+wtsv <- function(x, name) data.table::fwrite(x, file.path(dc_out, name), sep = "\t")
+
+# AD status for the pooled comparison: the paper's ad_reagan (snrna_phenotypes.Rdata); NIA-Reagan score 1-2 from the
+# basic phenotypes for the donors it does not cover (that phenotype release gives 269 instead of 274 AD in discovery)
+e <- new.env()
+suppressWarnings(load("../data/phenotypes/snrna_phenotypes.Rdata", envir = e))
+pheno_paper <- e$pheno %>%
+  transmute(projid = sprintf("%08d", as.integer(as.character(projid))),
+            ad_reagan_paper = as.integer(as.logical(ad_reagan))) %>%
+  distinct()
+status <- pheno %>% transmute(projid, ad_adnc = as.integer(as.character(ad_adnc)),
+                              reagan_from_score = as.integer(niareagansc %in% 1:2), niareagansc) %>%
+  left_join(pheno_paper, by = "projid")
+status$ad_reagan <- coalesce(status$ad_reagan_paper, status$reagan_from_score)
+```
+
+A. Mid-frontal vs 8-region tangles and amyloid:
+
+```{r donor_checks_A, eval=F}
+# A. Mid-frontal vs 8-region tangles and amyloid
+pheno_list <- setNames(rep("gaussian", 4), c("tangsqrt_est_8reg", "tangsqrt_est_mf", "amylsqrt_est_8reg", "amylsqrt_est_mf"))
+for (set in c("discovery", "combined")) {
+  r <- run_set(set)
+  file.rename(file.path(dc_out, paste0("refit_", set, ".tsv.gz")), file.path(dc_out, paste0("A_midfrontal_", set, ".tsv.gz")))
+  # n differs between regions (missing mid-frontal values), so only predictor and measure identify a row
+  w <- r %>% select(predictor, outcome, n, refit_coef, refit_p) %>%
+    mutate(measure = sub("^(tang|amyl).*", "\\1", outcome), region = ifelse(grepl("_mf$", outcome), "mf", "8reg")) %>%
+    select(-outcome) %>% tidyr::pivot_wider(names_from = region, values_from = c(n, refit_coef, refit_p))
+  pub <- data.table::fread(file.path(out_main, paste0("refit_", set, ".tsv.gz"))) %>%
+    filter(eligible, refit_fdr < 0.05, outcome %in% c("tangsqrt_est_8reg", "amylsqrt_est_8reg")) %>%
+    transmute(predictor, measure = sub("^(tang|amyl).*", "\\1", outcome), hit = TRUE)
+  w <- left_join(w, pub, by = c("predictor", "measure")) %>% mutate(hit = coalesce(hit, FALSE))
+  wtsv(w, paste0("A_midfrontal_vs_8reg_", set, ".tsv"))
+}
+```
+
+B. NIA-Reagan vs NIA-AA ADNC:
+
+```{r donor_checks_B, eval=F}
+# B. NIA-Reagan vs NIA-AA ADNC
+donors <- w_raw %>% distinct(projid, dataset)
+b <- donors %>% left_join(status, by = "projid") %>% count(dataset, ad_reagan, ad_adnc, name = "donors")
+wtsv(b, "B_reagan_vs_adnc.tsv")
+```
+
+C. Donor-level AD test per cell pair:
+
+```{r donor_checks_C, eval=F}
+# C. Donor-level AD test per cell pair, discovery donors
+wd <- zscore(w_raw %>% filter(dataset == "Discovery"))
+pairs <- wd %>% distinct(source, target)
+# AD coefficient of a linear model of the z-scored strength
+lin <- function(d, terms) {
+  co <- summary(lm(reformulate(terms, response = "strength_z"), data = d))$coefficients
+  if (!"ad" %in% rownames(co)) return(c(beta = NA, se = NA, p = NA))
+  c(beta = co["ad", 1], se = co["ad", 2], p = co["ad", 4])
+}
+cres <- bind_rows(parallel::mclapply(seq_len(nrow(pairs)), mc.cores = cores, FUN = function(i) {
+  s <- pairs$source[i]
+  r <- pairs$target[i]
+  d <- pair_data(wd, s, r) %>% left_join(status %>% select(projid, ad = ad_reagan), by = "projid")
+  d <- d[complete.cases(d[, c("ad", covariates, "strength_z")]), ]
+  nq <- sum(d$n_s >= 10 & d$n_r >= 10)
+  ok <- nrow(d) > 10 && length(unique(d$ad)) == 2
+  a <- if (ok) lin(d, c("ad", covariates)) else c(beta = NA, se = NA, p = NA)
+  b2 <- if (ok) lin(d, c("ad", covariates, if (s == r) "ln_s" else c("ln_s", "ln_r"))) else c(beta = NA, se = NA, p = NA)
+  tibble(pair = paste(s, "->", r), n = nrow(d), n_ad = sum(d$ad == 1), n_qualifying = nq,
+         ad_beta = a[["beta"]], ad_p = a[["p"]], nucadj_ad_beta = b2[["beta"]], nucadj_ad_p = b2[["p"]])
+})) %>% mutate(eligible = n_qualifying >= 10,
+               ad_fdr = ifelse(eligible, p.adjust(ifelse(eligible, ad_p, NA), "BH"), NA),
+               nucadj_ad_fdr = ifelse(eligible, p.adjust(ifelse(eligible, nucadj_ad_p, NA), "BH"), NA))
+f4 <- read.delim("../output/figures/fig4_matched_permutation_strength_stats.tsv")
+cres <- left_join(cres, f4 %>% transmute(pair, fig4_delta = delta, fig4_conc_rate = conc_rate), by = "pair")
+wtsv(cres, "C_pair_ad_test_discovery.tsv")
+```
+
+D. Participant flow:
+
+```{r donor_checks_D, eval=F}
+# D. Participant flow
+excl <- sprintf("%08d", as.integer(read.table("../data/discovery_participants.txt", header = TRUE)$projid))
+nuc_donors <- nuc %>% distinct(projid, dataset)
+comb_new <- w_comb %>% distinct(projid, dataset)
+comb_orig <- w_comb_orig %>% distinct(projid, dataset)
+outc <- c("cogng_demog_slope", "cogng_path_slope", "tangsqrt_est_8reg", "amylsqrt_est_8reg", "gpath", "tdp_st4",
+          "HIP_SCL_MID", "CAA_4GP", "cvda_4gp2", "arteriol_scler", "apoe_count4", "ad_dementia_status", "ad_reagan")
+with_cov <- pheno$projid[complete.cases(pheno[, covariates])]
+flow <- bind_rows(lapply(names(by_donor), function(k) {
+  dn <- nuc_donors$projid[nuc_donors$dataset == k]
+  nw <- unique(w_raw$projid[w_raw$dataset == k])
+  others <- unique(w_raw$projid[w_raw$dataset != k])
+  kept <- comb_new$projid[comb_new$dataset == k]
+  per_outcome <- sapply(outc, function(o) sum(kept %in% pheno$projid[!is.na(pheno[[o]])] & kept %in% with_cov))
+  tibble(cohort = k, donors_with_nuclei = length(dn), in_cuimc1_exclusion_list = sum(dn %in% excl),
+         donors_with_network = length(nw), network_also_in_other_cohort = sum(nw %in% others),
+         kept_combined_paper_rule = sum(comb_orig$dataset == k), kept_combined_nuclei_rule = length(kept),
+         with_covariates = sum(kept %in% with_cov), outcome_n_min = min(per_outcome), outcome_n_max = max(per_outcome))
+}))
+flow <- bind_rows(flow, flow %>% summarise(cohort = "Total", across(where(is.numeric), sum)))
+wtsv(flow, "D_participant_flow.tsv")
+ov <- w_raw %>% distinct(projid, dataset) %>% group_by(projid) %>% filter(n() > 1) %>%
+  summarise(cohorts = paste(sort(dataset), collapse = " + "), .groups = "drop") %>% count(cohorts, name = "donors")
+wtsv(ov, "D_overlap_between_cohorts.tsv")
+comb_n <- sapply(outc, function(o) sum(comb_new$projid %in% pheno$projid[!is.na(pheno[[o]])] & comb_new$projid %in% with_cov))
+wtsv(tibble(outcome = outc, combined_n = comb_n), "D_combined_n_per_outcome.tsv")
+```
+
+## Participant flow per cohort
+
+```{r flow}
+createDT(fread(paste0(DC, "D_participant_flow.tsv")))
+```
+
+## Donor-level AD test of every cell pair
+Strength ~ AD + covariates, with and without the nuclei counts: the donor-level counterpart of the Fig 4 resampling.
+
+```{r pair_ad}
+pa <- fread(paste0(DC, "C_pair_ad_test_discovery.tsv"))
+cat(sprintf("%d eligible pairs; FDR < 0.05: %d unadjusted, %d nuclei-adjusted\n", sum(pa$eligible),
+            sum(pa$ad_fdr < 0.05, na.rm = TRUE), sum(pa$nucadj_ad_fdr < 0.05, na.rm = TRUE)))
+createDT(pa)
+```
+
+## NIA-Reagan (AD vs CT grouping) vs NIA-AA ADNC
+
+```{r reagan}
+createDT(fread(paste0(DC, "B_reagan_vs_adnc.tsv")))
+```
+
+# Mic.15 and Mic.16 associations by cohort
+
+Settings and abundance per participant (needs the `refit_data`, `refit_pheno` and `refit_functions` chunks):
+
+```{r mic15_16_setup, eval=F}
+# Mic.15 / Mic.16 with hippocampal sclerosis and CAA: is the association cohort-specific?
+# In the refit, the discovery Mic.16 -> * hippocampal-sclerosis hits replicate in no cohort, and the combined
+# Mic.15 hits (HS, CAA) come almost only from Diversity. This script asks whether Diversity differs in the inputs.
+# Writes to data/robustness_results/mic15_16/:
+#   A_abundance.tsv     per cohort and state (Mic.15, Mic.16): donors with a network, share with >= 1 / >= 10
+#                       nuclei, median nuclei, median share of the donor's microglial nuclei
+#   B_pathology.tsv     per cohort: HS present / absent / missing; CAA_4GP 0-3 / missing (donors with a network)
+#   C_abundance_by_pathology.tsv  per cohort and state: median share of nuclei by HS status and by CAA (0-1 vs
+#                       2-3), Wilcoxon P; does the state's abundance track the pathology in each cohort?
+#   D_leave_one_out.tsv every pair with Mic.15 or Mic.16 x (HIP_SCL_MID, CAA_4GP): the combined model (cohort term)
+#                       on all cohorts and leaving each cohort out, with and without the nuclei covariates
+#   E_prediction_scores.tsv  replication cohorts: reference-mapping score per predicted state (median, share < 0.5)
+#                       (reads the replication Seurat objects one at a time)
+# Run after the refit chunks (it reuses the nuclei-count cache and their data and functions).
+
+mo <- "../data/robustness_results/mic15_16"
+dir.create(mo, FALSE, TRUE)
+wtsv <- function(x, name) data.table::fwrite(x, file.path(mo, name), sep = "\t")
+states <- c("Mic.15", "Mic.16")
+outcomes <- c("HIP_SCL_MID", "CAA_4GP")
+
+# Donors per cohort as in the per-cohort refit: discovery all, a replication cohort without discovery donors
+disc_ids <- unique(w_raw$projid[w_raw$dataset == "Discovery"])
+donors <- w_raw %>% distinct(projid, dataset) %>% filter(dataset == "Discovery" | !projid %in% disc_ids)
+tot <- nuc %>% group_by(projid, dataset) %>% summarise(total = sum(n), .groups = "drop")
+ab <- bind_rows(lapply(states, function(st) donors %>% mutate(state = st, n = n_of(projid, dataset, st)))) %>%
+  left_join(tot, by = c("projid", "dataset")) %>%
+  mutate(total = coalesce(as.numeric(total), 0), share = ifelse(total > 0, n / total, NA)) %>%
+  left_join(pheno %>% select(projid, all_of(outcomes)), by = "projid")
+```
+
+A-C. Abundance, pathology prevalence and abundance by pathology:
+
+```{r mic15_16_ABC, eval=F}
+# A. Abundance
+wtsv(ab %>% group_by(dataset, state) %>%
+       summarise(donors = n(), with_1 = mean(n >= 1), with_10 = mean(n >= 10), median_nuclei = median(n),
+                 mean_nuclei = mean(n), median_share = median(share, na.rm = TRUE), .groups = "drop"), "A_abundance.tsv")
+
+# B. Pathology prevalence (one row per donor)
+pd <- ab %>% distinct(projid, dataset, HIP_SCL_MID, CAA_4GP)
+wtsv(pd %>% group_by(dataset) %>%
+       summarise(donors = n(), hs_present = sum(HIP_SCL_MID %in% 1), hs_absent = sum(HIP_SCL_MID %in% 0),
+                 hs_missing = sum(is.na(HIP_SCL_MID)),
+                 caa_0 = sum(CAA_4GP %in% 0), caa_1 = sum(CAA_4GP %in% 1), caa_2 = sum(CAA_4GP %in% 2),
+                 caa_3 = sum(CAA_4GP %in% 3), caa_missing = sum(is.na(CAA_4GP)), .groups = "drop"), "B_pathology.tsv")
+
+# C. Abundance by pathology
+wil <- function(x, g) if (length(unique(g[!is.na(x)])) == 2 && min(table(g[!is.na(x)])) >= 2)
+  suppressWarnings(wilcox.test(x ~ g)$p.value) else NA_real_
+by_path <- function(var, hi, lab) ab %>% filter(!is.na(.data[[var]]), !is.na(share)) %>%
+  mutate(high = .data[[var]] %in% hi) %>% group_by(dataset, state) %>%
+  summarise(pathology = lab, n_high = sum(high), n_low = sum(!high),
+            median_share_high = median(share[high]), median_share_low = median(share[!high]),
+            p_wilcox = wil(share, high), .groups = "drop")
+wtsv(bind_rows(by_path("HIP_SCL_MID", 1, "HS present vs absent"), by_path("CAA_4GP", 2:3, "CAA 2-3 vs 0-1")),
+     "C_abundance_by_pathology.tsv")
+```
+
+D. Combined model on all cohorts and leaving each cohort out:
+
+```{r mic15_16_D, eval=F}
+# D. Combined model, all cohorts and leaving each one out (cohort term; nuclei of both states as covariates)
+fit_pair <- function(w, s, r, o, drop) {
+  d <- pair_data(w, s, r) %>% filter(!is.na(.data[[o]]), complete.cases(across(all_of(covariates)))) %>%
+    mutate(y = .data[[o]], cohort = droplevels(cohort))
+  coh <- if (n_distinct(d$cohort) > 1) "cohort" else character(0)
+  base <- c("strength_z", covariates, coh)
+  nt <- if (s == r) "ln_s" else c("ln_s", "ln_r")
+  ok <- nrow(d) > length(base) + 4
+  a <- if (ok) safe(d, "y", "gaussian", base) else na_fit
+  b <- if (ok) safe(d, "y", "gaussian", c(base, nt)) else na_fit
+  tibble(predictor = paste0(s, "_", r), outcome = o, left_out = drop, n = nrow(d),
+         n_qualifying = sum(d$n_s >= 10 & d$n_r >= 10), coef = a[["coef"]], p = a[["p"]],
+         nucadj_coef = b[["coef"]], nucadj_p = b[["p"]])
+}
+pairs <- w_comb %>% distinct(source, target) %>% filter(source %in% states | target %in% states)
+subsets <- c("none", names(by_donor))
+res <- bind_rows(parallel::mclapply(subsets, mc.cores = min(cores, length(subsets)), FUN = function(k) {
+  w <- zscore(if (k == "none") w_comb else w_comb %>% filter(dataset != k))  # z-score within the donors used
+  bind_rows(lapply(seq_len(nrow(pairs)), function(i) bind_rows(lapply(outcomes, function(o)
+    fit_pair(w, pairs$source[i], pairs$target[i], o, k)))))
+}))
+wtsv(res %>% arrange(predictor, outcome, match(left_out, subsets)), "D_leave_one_out.tsv")
+```
+
+E. Reference-mapping scores of the replication cohorts:
+
+```{r mic15_16_E, eval=F}
+# E. Reference-mapping scores of the replication cohorts
+pred_scores <- function(meta) {  # meta: Seurat meta.data; score column = predicted.<x>.score, state = predicted.<x>
+  sc <- grep("^predicted\\..*\\.score$", names(meta), value = TRUE)
+  sc <- sc[sub("\\.score$", "", sc) %in% names(meta)][1]
+  tibble(state = as.character(meta[[sub("\\.score$", "", sc)]]), score = meta[[sc]]) %>% group_by(state) %>%
+    summarise(score_column = sc, nuclei = n(), median_score = median(score), q25 = quantile(score, 0.25),
+              q75 = quantile(score, 0.75), share_below_0.5 = mean(score < 0.5), .groups = "drop")
+}
+rep_files <- c(Replication_CUIMC2 = "cuimc2", Replication_Diversity = "diversity", Replication_MIT = "mit")
+e <- bind_rows(lapply(names(rep_files), function(k) {
+  obj <- readr::read_rds(paste0("../data/snrna_replication/", rep_files[[k]], "_microglia.rds"))
+  x <- pred_scores(obj@meta.data)
+  rm(obj)
+  gc(verbose = FALSE)
+  x %>% mutate(dataset = k, .before = 1)
+}))
+wtsv(e, "E_prediction_scores.tsv")
+```
+
+Abundance of Mic.15 and Mic.16 per cohort:
+
+```{r mic15_16_abundance}
+createDT(fread(paste0(M, "A_abundance.tsv")))
+```
+
+Combined model on all cohorts and leaving each cohort out:
+
+```{r mic15_16_loo}
+createDT(fread(paste0(M, "D_leave_one_out.tsv")))
+```
+
+# Figures and tables
+Supplementary Tables 16-18 and 23, Figure 4 and Supplementary Figures S12, S15, S16 and S21. The eval=FALSE chunks
+build them from the full inputs (the refit and NMF results in `../data/robustness_results/`); the report shows the saved
+tables (`output/tables/`). Figure PDFs go to `output/figures/`.
+
+```{r fig_setup, include=FALSE}
+source("../setup.R")
+```
+## Supplementary Tables 16 and 23
+Associations in the Discovery dataset (16) and in the four datasets combined (23), refit, FDR < 0.05 shown.
+
+```{r supp_table16_23_refit, eval=FALSE}
+# Supplementary Tables 16 (Discovery) and 23 (four datasets combined): the refit of the donor-level associations (Robustness/robustness.Rmd, refit chunks)
+# in a table for the supplement. One row per cell pair x outcome; tested associations (>= 10 qualifying donors)
+# first, by FDR. Inputs: data/robustness_results/refit_{discovery,combined}.tsv.gz.
+
+outcome_label <- c(
+  cogng_demog_slope = "Cognitive decline (global)", cogng_path_slope = "Resilience (global)",
+  tangsqrt_est_8reg = "PHFtau tangle density", amylsqrt_est_8reg = "Amyloid-β load", gpath = "Global AD burden",
+  tdp_st4 = "TDP-43 pathology", HIP_SCL_MID = "Hippocampal sclerosis", CAA_4GP = "Cerebral amyloid angiopathy",
+  cvda_4gp2 = "Cerebral atherosclerosis", arteriol_scler = "Arteriolosclerosis", apoe_count4 = "APOE ε4 allele count",
+  ad_dementia_status = "Clinical AD diagnosis", ad_adnc = "Pathological AD (NIA-AA ADNC)",
+  ad_reagan = "Pathological AD (NIA-Reagan)")
+
+make_table <- function(set) {
+  data.table::fread(paste0("../data/robustness_results/refit_", set, ".tsv.gz")) %>%
+    transmute(
+      sender = sub("_.*", "", predictor), receiver = sub(".*_", "", predictor),
+      outcome, outcome_label = unname(outcome_label[outcome]),
+      model = ifelse(outcome_type == "binomial", "Firth logistic (odds ratio per SD)", "linear (standardized beta)"),
+      n_donors = n, n_qualifying_donors = n_qualifying, tested = eligible,
+      estimate = refit_coef, ci_low = refit_ci_low, ci_high = refit_ci_high, p = refit_p, fdr = refit_fdr,
+      ci_method = ifelse(outcome_type == "binomial", ifelse(refit_profile == 1, "profile likelihood", "Wald"), "t"),
+      nuclei_adj_estimate = nucadj_coef, nuclei_adj_ci_low = nucadj_ci_low, nuclei_adj_ci_high = nucadj_ci_high,
+      nuclei_adj_p = nucadj_p, nuclei_adj_fdr = nucadj_fdr) %>%
+    # profile limits that run off to infinity under quasi-separation are reported as Inf
+    mutate(across(c(ci_high, nuclei_adj_ci_high), ~ ifelse(.x > 1e6, Inf, .x))) %>%
+    # a lower limit above the estimate is a failed profile (quasi-separation; Mic.13 -> Mic.3, NIA-Reagan, discovery): not reported
+    mutate(ci_low = ifelse(!is.na(ci_low) & ci_low > estimate, NA, ci_low),
+           nuclei_adj_ci_low = ifelse(!is.na(nuclei_adj_ci_low) & nuclei_adj_ci_low > nuclei_adj_estimate, NA, nuclei_adj_ci_low)) %>%
+    arrange(desc(tested), fdr, p)
+}
+
+t15 <- make_table("discovery")
+t21 <- make_table("combined")
+save_tsv(t15, "supp_table16_refit_discovery_association_stats.tsv")
+save_tsv(t21, "supp_table23_refit_combined_association_stats.tsv")
+```
+
+```{r st16}
+createDT(subset(fread("../output/tables/supp_table16_refit_discovery_association_stats.tsv"), fdr < 0.05))
+```
+
+```{r st23}
+createDT(subset(fread("../output/tables/supp_table23_refit_combined_association_stats.tsv"), fdr < 0.05))
+```
+
+## Supplementary Tables 17-18
+Effect estimates (17) and P values (18) of the Discovery associations.
+
+```{r supp_table17, eval=FALSE}
+# Supplementary Table 17: Discovery (n = 428) effect estimates (standardized beta; odds ratio per SD for binary traits), refit with pathological AD by NIA-Reagan
+# One row per trait, one column per sender_receiver pair; only tested associations (>= 10 qualifying donors) are filled.
+# Source: the refit table of Supplementary Table 16 (chunk supp_table16_23_refit); run that first.
+
+x <- data.table::fread("../output/tables/supp_table16_refit_discovery_association_stats.tsv")
+x <- x %>%
+  mutate(pair = paste0(sender, "_", receiver), value = ifelse(tested, estimate, NA)) %>%
+  select(Phenotype = outcome, pair, value) %>%
+  arrange(pair) %>%
+  tidyr::pivot_wider(names_from = pair, values_from = value) %>%
+  arrange(match(Phenotype, c("cogng_demog_slope", "cogng_path_slope", "tangsqrt_est_8reg", "amylsqrt_est_8reg", "gpath",
+    "tdp_st4", "HIP_SCL_MID", "CAA_4GP", "cvda_4gp2", "arteriol_scler", "apoe_count4", "ad_dementia_status", "ad_reagan")))
+save_tsv(x, "supp_table17.tsv")
+```
+
+```{r supp_table18, eval=FALSE}
+# Supplementary Table 18: Discovery (n = 428) P values, refit with pathological AD by NIA-Reagan
+# One row per trait, one column per sender_receiver pair; only tested associations (>= 10 qualifying donors) are filled.
+# Source: the refit table of Supplementary Table 16 (chunk supp_table16_23_refit); run that first.
+
+x <- data.table::fread("../output/tables/supp_table16_refit_discovery_association_stats.tsv")
+x <- x %>%
+  mutate(pair = paste0(sender, "_", receiver), value = ifelse(tested, p, NA)) %>%
+  select(Phenotype = outcome, pair, value) %>%
+  arrange(pair) %>%
+  tidyr::pivot_wider(names_from = pair, values_from = value) %>%
+  arrange(match(Phenotype, c("cogng_demog_slope", "cogng_path_slope", "tangsqrt_est_8reg", "amylsqrt_est_8reg", "gpath",
+    "tdp_st4", "HIP_SCL_MID", "CAA_4GP", "cvda_4gp2", "arteriol_scler", "apoe_count4", "ad_dementia_status", "ad_reagan")))
+save_tsv(x, "supp_table18.tsv")
+```
+
+```{r st17_18}
+createDT(head(data.table::fread("../output/tables/supp_table17.tsv"), 1000), caption = "supp_table17.tsv")
+createDT(head(data.table::fread("../output/tables/supp_table18.tsv"), 1000), caption = "supp_table18.tsv")
+```
+
+## Figure 4
+Drawn from the matched runs (`matched_runs` chunk).
+
+```{r fig4, eval=FALSE}
+local({
+# Figure 4: AD - CT differences per sender -> receiver pair across 1,000 matched-cell-count resampling runs.
+# a-b) heatmaps of the mean change in number of interactions and strength (* = stable pairs); c-d) share of runs in
+# the direction of the mean vs mean change; e) stable pairs with the middle 95% of runs.
+# Input: ../data/robustness_results/matched_runs_count_weight.rds. Each matched run is made by Discovery/cellchat_perm_run.R
+# (launched from Discovery/cellchat_discovery_permutationTest_ADvsCT.Rmd); the matched_runs chunk of Robustness/robustness.Rmd collects
+# the 1,000 runs into this file.
+# Outputs: fig4.pdf (one panel per page) and the
+# per-pair statistics fig4_matched_permutation_count_stats.tsv and fig4_matched_permutation_strength_stats.tsv
+
+library(dplyr)
+library(tidyr)
+library(purrr)
+library(tibble)
+library(ggplot2)
+library(ggrepel)
+library(ComplexHeatmap)
+library(circlize)
+library(ggh4x)
+
+count_weight_df <- readRDS("../data/robustness_results/matched_runs_count_weight.rds")
+
+cw <- count_weight_df %>% mutate(pair = paste(source, target, sep = " -> "))
+
+# Differential cell-cell communication (AD vs CT), robust to cell-count composition through matched-cell-count runs
+# (one run per seed)
+
+# The runs share most donors (any two share ~61% of CT and ~37% of AD donors), so they are not independent replicates
+# and a test across them would only reflect the number of runs. Each pair is described by its resampling distribution:
+# the share of runs in the direction of the mean (conc_rate) and the middle 95% of runs (ri_lo, ri_hi). A pair is
+# "stable" when >= CONC_MIN of runs agree. No P values.
+CONC_MIN <- 0.90  # in the valley between the noise (~0.5) and signal (near 1.0) clusters of conc_rate
+
+# one row per pair and seed, AD and CT side by side
+cw <- cw %>%
+  distinct(source, target, seed, group, .keep_all = TRUE) %>%
+  mutate(pair = paste(source, target, sep = " -> "))
+
+cw_strength_paired_wide <- cw %>%
+  select(pair, seed, group, value = total_strength) %>%
+  pivot_wider(names_from = group, values_from = value) %>%
+  filter(!is.na(AD), !is.na(CT))
+
+cw_count_paired_wide <- cw %>%
+  select(pair, seed, group, value = n_interactions) %>%
+  pivot_wider(names_from = group, values_from = value) %>%
+  filter(!is.na(AD), !is.na(CT))
+
+# per pair, mean AD - CT change, share of runs agreeing in direction and middle 95% of runs
+res_strength <- cw_strength_paired_wide %>%
+  group_by(pair) %>%
+  summarise(
+    n_seeds = n(),
+    mean_AD = mean(AD),
+    mean_CT = mean(CT),
+    delta = mean(AD - CT),
+    sd_delta = sd(AD - CT),
+    n_concordant = sum(sign(AD - CT) == sign(delta)),
+    ri_lo = unname(quantile(AD - CT, 0.025)),
+    ri_hi = unname(quantile(AD - CT, 0.975)),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    conc_rate = n_concordant / n_seeds,
+    log2FC = log2((mean_AD + 1e-6) / (mean_CT + 1e-6)),
+    zero_var = is.na(sd_delta) | sd_delta == 0
+  )
+
+res_count <- cw_count_paired_wide %>%
+  group_by(pair) %>%
+  summarise(
+    n_seeds = n(),
+    mean_AD = mean(AD),
+    mean_CT = mean(CT),
+    delta = mean(AD - CT),
+    sd_delta = sd(AD - CT),
+    n_concordant = sum(sign(AD - CT) == sign(delta)),
+    ri_lo = unname(quantile(AD - CT, 0.025)),
+    ri_hi = unname(quantile(AD - CT, 0.975)),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    conc_rate = n_concordant / n_seeds,
+    log2FC = log2((mean_AD + 1e-6) / (mean_CT + 1e-6)),
+    zero_var = is.na(sd_delta) | sd_delta == 0
+  )
+
+# diagnostics (printed only)
+res_strength %>% count(zero_var)
+res_strength %>% count(n_seeds)
+res_count %>% count(zero_var)
+res_count %>% count(n_seeds)
+
+diag_s <- res_strength %>% filter(!zero_var) %>%
+  mutate(robust = conc_rate >= CONC_MIN)
+
+diag_n <- res_count %>% filter(!zero_var) %>%
+  mutate(robust = conc_rate >= CONC_MIN)
+
+diag_s %>% count(robust)
+diag_n %>% count(robust)
+
+# figure panels, one per page of fig4.pdf
+to_mat <- function(df, value_col) {
+  df %>%
+    select(source, target, value = all_of(value_col)) %>%
+    pivot_wider(names_from = target, values_from = value) %>%
+    column_to_rownames("source") %>%
+    as.matrix()
+}
+
+# strength
+hm_df_s <- diag_s %>% separate(pair, into = c("source", "target"), sep = " -> ")
+
+mat_delta_s <- to_mat(hm_df_s, "delta")
+mat_conc_s  <- to_mat(hm_df_s, "conc_rate")
+
+common_s <- union(rownames(mat_delta_s), colnames(mat_delta_s))
+common_s <- c(intersect(state_levels, common_s), setdiff(common_s, state_levels))  # states in natural order
+mat_delta_s <- mat_delta_s[common_s, common_s]
+mat_conc_s  <- mat_conc_s[common_s, common_s]
+mat_delta_s[is.na(mat_delta_s)] <- 0   # CellChat treats absent pairs as 0 signal
+
+# count
+hm_df_n <- diag_n %>% separate(pair, into = c("source", "target"), sep = " -> ")
+
+mat_delta_n <- to_mat(hm_df_n, "delta")
+mat_conc_n  <- to_mat(hm_df_n, "conc_rate")
+
+common_n <- union(rownames(mat_delta_n), colnames(mat_delta_n))
+common_n <- c(intersect(state_levels, common_n), setdiff(common_n, state_levels))  # states in natural order
+mat_delta_n <- mat_delta_n[common_n, common_n]
+mat_conc_n  <- mat_conc_n[common_n, common_n]
+mat_delta_n[is.na(mat_delta_n)] <- 0
+
+# a-b) mean AD - CT change per source x target (fixed order, * = stable pair), bars = incoming (column sum) and
+# outgoing (row sum) change
+heatmap_panel <- function(delta, conc, name) {
+  Heatmap(delta, name = name, col = colorRamp2(c(-1, 0, 1) * max(abs(delta)), c("#2166AC", "white", "#B2182B")),
+          row_title = "Source", column_title = "Target", cluster_rows = FALSE, cluster_columns = FALSE,
+          top_annotation = HeatmapAnnotation(Incoming = anno_barplot(colSums(delta))),
+          right_annotation = rowAnnotation(Outgoing = anno_barplot(rowSums(delta))),
+          cell_fun = function(j, i, x, y, w, h, fill)
+            if (!is.na(conc[i, j]) && conc[i, j] >= CONC_MIN) grid.text("*", x, y))
+}
+
+# c-d) mean change vs share of runs in that direction; the 4 largest stable differences on each side are labelled
+# (all stable pairs are in panel e)
+volcano_panel <- function(d, measure) {
+  ggplot(d, aes(delta, conc_rate)) +
+    geom_point(aes(colour = robust), alpha = 0.7) +
+    geom_hline(yintercept = CONC_MIN, linetype = 2) +
+    geom_text_repel(data = ~ filter(.x, robust) %>% group_by(delta > 0) %>% slice_max(abs(delta), n = 4) %>% ungroup(),
+                    aes(label = pair), size = 3, seed = 1) +
+    scale_colour_manual(values = c(`TRUE` = "firebrick", `FALSE` = "grey70")) +
+    labs(x = "Δ (AD − CT)", y = "Share of resamples in the direction of the mean",
+         colour = "≥ 90% of resamples", title = measure) +
+    theme_bw()
+}
+
+# e) the stable pairs of both measures in one long frame with a facet label
+top_hits_s <- diag_s %>% filter(robust) %>%   # all stable pairs
+  arrange(delta) %>% mutate(pair = factor(pair, levels = pair))
+top_hits_n <- diag_n %>% filter(robust) %>%   # all stable pairs
+  arrange(delta) %>% mutate(pair = factor(pair, levels = pair))
+
+top_hits_combined <- bind_rows(
+  top_hits_s %>% mutate(metric = "Total strength"),
+  top_hits_n %>% mutate(metric = "Number of interactions")
+) %>%
+  mutate(metric = factor(metric, levels = c("Total strength", "Number of interactions")))
+
+# within each facet, order pairs by delta
+top_hits_combined <- top_hits_combined %>%
+  group_by(metric) %>%
+  mutate(pair = factor(pair, levels = pair[order(delta)])) %>%
+  ungroup()
+
+# faceted forest plot, panel heights proportional to the number of pairs
+top_hits_combined$metric <- factor(top_hits_combined$metric, levels = c("Number of interactions", "Total strength"))
+
+# per-facet ordering key
+top_hits_combined <- top_hits_combined %>%
+  group_by(metric) %>%
+  arrange(delta, .by_group = TRUE) %>%
+  mutate(pair_facet = factor(paste(metric, pair, sep = "___"),
+                              levels = paste(metric, pair, sep = "___"))) %>%
+  ungroup()
+
+p_forest_combined <- ggplot(top_hits_combined, aes(x = delta, y = pair_facet)) +
+  geom_vline(xintercept = 0, colour = "grey80") +
+  geom_errorbarh(aes(xmin = ri_lo, xmax = ri_hi, colour = delta > 0), height = 0.25) +
+  geom_point(aes(colour = delta > 0, size = conc_rate)) +
+  scale_colour_manual(values = c(`TRUE` = "firebrick", `FALSE` = "#2166AC"),
+                       labels = c(`TRUE` = "higher in AD", `FALSE` = "higher in CT"), name = NULL) +
+  scale_y_discrete(labels = function(x) sub("^.*___", "", x)) +   # strip the metric prefix back off
+  facet_grid2(rows = vars(metric), scales = "free", space = "free", independent = "x") +
+  labs(x = "Δ (AD − CT), mean and middle 95% of resamples", y = NULL, size = "Share of resamples\nin that direction") +
+  theme_bw()
+
+cairo_pdf(filename = out_file("fig4.pdf"), width = 8, height = 7, onefile = TRUE)
+draw(heatmap_panel(mat_delta_n, mat_conc_n, "Δ number of\ninteractions"))
+draw(heatmap_panel(mat_delta_s, mat_conc_s, "Δ strength"))
+print(volcano_panel(diag_n, "Number of interactions"))
+print(volcano_panel(diag_s, "Total strength"))
+print(p_forest_combined)
+dev.off()
+save_tsv(res_count, "fig4_matched_permutation_count_stats.tsv")
+save_tsv(res_strength, "fig4_matched_permutation_strength_stats.tsv")
+})
+```
+
+## Supplementary Figure S12
+Drawn from the selectK scores of the nmf chunks (`../data/robustness_results/nmf/nmf_selectK_scores.tsv`).
+
+```{r supp_fig12, eval=FALSE}
+# Supplementary Figure S12: selection of the number of NMF patterns (CellChat selectK, cophenetic and silhouette scores
+# for k = 2-10) for a) AD outgoing, b) AD incoming, c) CT outgoing and d) CT incoming, with the chosen k dashed.
+# Input:  ../data/robustness_results/nmf/nmf_selectK_scores.tsv (from Robustness/robustness.Rmd, nmf chunks).
+# Output: supp_fig12.pdf in ../output/figures/.
+for (p in c("ggplot2", "patchwork")) suppressPackageStartupMessages(library(p, character.only = TRUE))
+d <- read.delim("../data/robustness_results/nmf/nmf_selectK_scores.tsv")
+panel <- function(o, dir) {
+  x <- d[d$object == o & d$direction == dir, ]; k <- unique(x$chosen_k)
+  ggplot(x, aes(k, score, colour = measure)) + geom_line() + geom_point() +
+    geom_vline(xintercept = k, linetype = "dashed", colour = "grey50") +
+    facet_wrap(~measure, scales = "free_y") + scale_x_continuous(breaks = 2:10) +
+    scale_colour_manual(values = c(Cophenetic = "#66C2A5", Silhouette = "#FC8D62"), name = "Measure type") +
+    labs(title = sprintf("%s %s, chosen k = %d", o, dir, k), x = "Number of patterns", y = "Measure score") + theme_classic()
+}
+fig <- wrap_plots(panel("AD", "outgoing"), panel("AD", "incoming"), panel("CT", "outgoing"), panel("CT", "incoming"),
+                  guides = "collect")
+cairo_pdf(out_file("supp_fig12.pdf"), width = 9, height = 6)
+print(fig)
+invisible(dev.off())
+
+```
+
+## Supplementary Figure S15
+
+```{r supp_fig15, eval=FALSE}
+local({
+# Supplementary Figure S15: the 75 discovery associations with FDR < 0.05 in the refit (Supplementary Table 16),
+# before and after adding log(1 + nuclei) of both states to the model.
+# Input:  ../data/robustness_results/refit_discovery.tsv.gz (Robustness/robustness.Rmd, refit chunks)
+# Output: supp_fig15.pdf
+
+outcomes_map <- c(
+  "cogng_demog_slope" = "Cognitive decline (global)", "cogng_path_slope" = "Resilience (global)",
+  "tangsqrt_est_8reg" = "PHFtau tangle density", "amylsqrt_est_8reg" = "Amyloid-β load", "gpath" = "Global AD burden",
+  "tdp_st4" = "TDP-43 pathology", "HIP_SCL_MID" = "Hippocampal sclerosis", "CAA_4GP" = "Cerebral amyloid angiopathy",
+  "cvda_4gp2" = "Cerebral atherosclerosis", "arteriol_scler" = "Arteriolosclerosis", "apoe_count4" = "APOE ε4 allele count",
+  "ad_reagan" = "Pathological AD (NIA-Reagan)", "ad_dementia_status" = "AD dementia status")
+
+MODELS <- c(refit = "Not adjusted for nuclei counts", nucadj = "+ log nuclei counts of both states")
+
+# Signed -log10 P per association, ordered within each outcome by the unadjusted model
+sig <- data.table::fread("../data/robustness_results/refit_discovery.tsv.gz") %>% filter(eligible, refit_fdr < 0.05)
+d <- bind_rows(
+  sig %>% transmute(predictor, outcome, ord = sign(refit_log_coef) * -log10(refit_p), model = "refit",
+                    signed = sign(refit_log_coef) * -log10(refit_p)),
+  sig %>% transmute(predictor, outcome, ord = sign(refit_log_coef) * -log10(refit_p), model = "nucadj",
+                    signed = sign(nucadj_log_coef) * -log10(nucadj_p))) %>%
+  mutate(model = factor(MODELS[model], levels = MODELS),
+         outcome = factor(outcomes_map[outcome], levels = intersect(outcomes_map, outcomes_map[sig$outcome])),
+         pair = tidytext::reorder_within(gsub("_", " → ", predictor), ord, outcome))
+
+p <- ggplot(d, aes(signed, pair, colour = model, shape = model)) +
+  geom_vline(xintercept = 0, colour = "#52514e", linewidth = 0.4) +
+  geom_vline(xintercept = c(-1, 1) * -log10(0.05), colour = "#52514e", linewidth = 0.3, linetype = "dashed") +
+  geom_line(aes(group = pair), colour = "grey75", linewidth = 0.3) +
+  geom_point(size = 1.8) +
+  tidytext::scale_y_reordered() +
+  facet_grid(outcome ~ ., scales = "free_y", space = "free_y", labeller = label_wrap_gen(30)) +
+  scale_colour_manual(values = setNames(c("#2a78d6", "#eb6834"), MODELS), name = NULL) +
+  scale_shape_manual(values = setNames(c(16, 17), MODELS), name = NULL) +
+  labs(x = "Signed -log10 P of interaction strength (dashed: P = 0.05)", y = NULL) +
+  theme_bw(base_size = 9) +
+  theme(legend.position = "top", strip.text.y = element_text(angle = 0), panel.grid.minor = element_blank())
+
+cairo_pdf(out_file("supp_fig15.pdf"), width = 7.5, height = 11)
+print(p)
+dev.off()
+})
+```
+
+## Supplementary Figure S16
+
+```{r supp_fig16, eval=FALSE}
+local({
+# Supplementary Figure S16: discovery associations with and without adjustment for nuclei counts (a, how many
+# FDR-significant associations stay nominally significant; b, signed z of both models).
+# Input: ../data/robustness_results/refit_discovery.tsv.gz (Robustness/robustness.Rmd, refit chunks; Supplementary Table 16), eligible
+# associations only. The adjusted model adds log(1 + nuclei) of both states, as the supp_fig21 chunk does for the combined cohorts.
+# Output: supp_fig16.pdf
+
+# Signed z from coefficient sign and two-sided P, so binary outcomes are on the same scale
+rf <- data.table::fread("../data/robustness_results/refit_discovery.tsv.gz") %>% filter(eligible)
+signed_z <- function(b, p) sign(b) * qnorm(p / 2, lower.tail = FALSE)
+notAdj_t  <- rf %>% transmute(predictor, outcome, t_notAdj = signed_z(refit_log_coef, refit_p), fdr_notAdj = refit_fdr)
+cellAdj_t <- rf %>% transmute(predictor, outcome, t_cellAdj = signed_z(nucadj_log_coef, nucadj_p), p_cellAdj = nucadj_p)
+axis_lab <- c(x = "z (not adjusted for nuclei counts)", y = "z (+ log nuclei counts of both states)",
+              title = "Associations with and without adjustment for nuclei counts")
+
+# a) Of the FDR-significant unadjusted associations, how many stay nominally significant after adjustment
+notAdj_t.signif = notAdj_t %>% filter(fdr_notAdj < 0.05)
+data4barplot = notAdj_t.signif %>% inner_join(cellAdj_t, by = c("predictor", "outcome")) %>%
+  mutate(fdr_cellAdj = p.adjust(p_cellAdj, method = "fdr")) %>%
+  mutate(nominal_repl = p_cellAdj < 0.05,
+         fdr_repl = fdr_cellAdj < 0.05,
+         same_direction = sign(t_notAdj) == sign(t_cellAdj)) 
+
+outcomes_map = c(
+  "cogng_demog_slope" = "Cognitive decline (global)",
+  "cogng_path_slope" = "Resilience (global)",
+  "tangsqrt_est_8reg" = "PHFtau tangle density",
+  "amylsqrt_est_8reg" = "Amyloid-β load",
+  "gpath" = "Global AD burden",
+  "tdp_st4" = "TDP-43 pathology",
+  "HIP_SCL_MID" = "Hippocampal sclerosis",
+  "CAA_4GP" = "Cerebral amyloid angiopathy",
+  "cvda_4gp2" = "Cerebral atherosclerosis",
+  "arteriol_scler" = "Arteriolosclerosis",
+  "apoe_count4" = "APOE ε4 allele count",
+  "ad_adnc" = "Pathological AD (ADNC)",
+  "ad_reagan" = "Pathological AD (NIA-Reagan)",
+  "ad_dementia_status" = "AD dementia status"
+)
+data4barplot$outcome = outcomes_map[data4barplot$outcome]
+
+# Summarise into replication categories
+plot_long <- data4barplot %>%
+  group_by(outcome) %>%
+  summarise(
+    `Robust to cell composition (nominal P < 0.05)`    = sum(nominal_repl & same_direction, na.rm = TRUE),
+    `Cell count dependent (not significant after adjusting for cell counts)`                   = sum(!nominal_repl, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  pivot_longer(-outcome, names_to = "category", values_to = "n") %>%
+  mutate(category = factor(category, levels = c(
+    "Cell count dependent (not significant after adjusting for cell counts)",
+    "Robust to cell composition (nominal P < 0.05)"
+  )))
+
+totals <- plot_long %>%
+  group_by(outcome,category) %>%
+  mutate(n = ifelse(is.na(n), 0, n)) %>%
+  group_by(outcome) %>%
+  summarise(total = sum(n),
+            replicated = sum(n[category == "Robust to cell composition (nominal P < 0.05)"]),
+            pct = round(replicated / total * 100, 1),
+            .groups = "drop") 
+
+(p_barrepl <- ggplot(plot_long, aes(y = outcome, x = n, fill = category)) +
+  geom_col(width = 0.65) +
+  geom_text(data = totals, aes(y = outcome, x = total, label = paste0(replicated, "/", total, " (", pct, "%)")),
+            inherit.aes = FALSE, hjust = -0.1) +
+  scale_fill_manual(values = c("Robust to cell composition (nominal P < 0.05)" = "#CB454A",
+                               "Cell count dependent (not significant after adjusting for cell counts)" = "#898781")) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.2))) +
+  labs(y = NULL, x = "N associations in the discovery", fill = NULL,
+       title = "Replication of associations with AD phenotypes after adjusting for cell counts") +
+  theme_classic() + theme(legend.position = "bottom", legend.direction = "vertical"))
+
+# b) z without vs with adjustment, all eligible associations
+dat4plot <- inner_join(notAdj_t, cellAdj_t, by = c("predictor", "outcome")) %>%
+  mutate(signif = case_when(
+    fdr_notAdj < 0.05 & p_cellAdj < 0.05 ~ "Both",
+    fdr_notAdj < 0.05 & p_cellAdj >= 0.05 ~ "notAdj only (fdr < 0.05)",
+    fdr_notAdj >= 0.05 & p_cellAdj < 0.05 ~ "cellAdj only (p < 0.05)",
+    TRUE ~ "Neither"
+  )) %>%
+  mutate(highlight_labels = ifelse(signif != "Neither", gsub("_", " → ", predictor), NA))
+dat4plot$signif = factor(dat4plot$signif, levels = c("Both", "cellAdj only (p < 0.05)", "notAdj only (fdr < 0.05)", "Neither"))
+
+outcomes_groups_map = c(
+  "cogng_demog_slope" = "Cognition",
+  "cogng_path_slope" = "Cognition",
+  "tangsqrt_est_8reg" = "Pathology",
+  "amylsqrt_est_8reg" = "Pathology",
+  "gpath" = "Pathology",
+  "tdp_st4" = "Pathology",
+  "HIP_SCL_MID" = "Pathology",
+  "CAA_4GP" = "Vascular",
+  "cvda_4gp2" = "Vascular",
+  "arteriol_scler" = "Vascular",
+  "apoe_count4" = "Genetics",
+  "ad_adnc" = "Pathology",
+  "ad_reagan" = "Pathology",
+  "ad_dementia_status" = "Cognition"
+)
+
+dat4plot$group = outcomes_groups_map[dat4plot$outcome]
+
+(p_scatter <- ggplot(dat4plot, aes(x = t_notAdj, y = t_cellAdj)) +
+  geom_point(aes(color = signif, shape = group), alpha = 0.7) +
+  geom_abline(slope = 1, intercept = 0, color = "red") +
+  geom_smooth(method = "lm", se = FALSE, color = "black") +  # regression line
+  # Spearman correlation
+  ggpubr::stat_cor(method = "spearman") +  # Spearman correlation
+  ggrepel::geom_text_repel(aes(label = highlight_labels, color = signif), na.rm = TRUE, size = 3, show.legend = FALSE, seed = 1) +
+  scale_color_manual(
+    values = c("Both" = "purple", "cellAdj only (p < 0.05)" = "#1f78b4", "notAdj only (fdr < 0.05)" = "#e31a1c", "Neither" = "grey70")
+  ) +
+  scale_shape_manual(values = c("Cognition" = 16, "Pathology" = 17, "Vascular" = 15, "Genetics" = 18)) +
+  labs(x = axis_lab[["x"]], y = axis_lab[["y"]], color = "Significance", shape = "Phenotype category",
+       title = axis_lab[["title"]]) +
+  theme_bw())
+
+cairo_pdf(out_file("supp_fig16.pdf"), width = 8, height = 5, onefile = TRUE)
+print(p_barrepl)
+print(p_scatter)
+dev.off()
+})
+```
+
+## Supplementary Figure S21
+
+```{r supp_fig21, eval=FALSE}
+local({
+# Supplementary Figure S21: combined-cohort associations with and without adjustment for nuclei counts.
+# Compares the cohort-adjusted refit with the same model + log(1 + nuclei) of both states, as signed z
+# (so binary outcomes are included), for associations with >= 10 qualifying donors, using the refit FDR.
+# Input:  ../data/robustness_results/refit_combined.tsv.gz (Robustness/robustness.Rmd, refit chunks)
+# Output: supp_fig21.pdf
+
+rf <- data.table::fread("../data/robustness_results/refit_combined.tsv.gz") %>% filter(eligible)
+signed_z <- function(b, p) sign(b) * qnorm(p / 2, lower.tail = FALSE)
+notAdj_t  <- rf %>% transmute(predictor, outcome, t_notAdj = signed_z(refit_log_coef, refit_p), fdr_notAdj = refit_fdr)
+cellAdj_t <- rf %>% transmute(predictor, outcome, t_cellAdj = signed_z(nucadj_log_coef, nucadj_p), p_cellAdj = nucadj_p)
+axis_lab <- c(x = "z (refit with cohort)", y = "z (+ log nuclei of both states)",
+              title = "Associations with and without adjustment for nuclei counts")
+
+# Replication after adjustment, among the associations with FDR < 0.05 without adjustment
+notAdj_t.signif = notAdj_t %>% filter(fdr_notAdj < 0.05)
+data4barplot = notAdj_t.signif %>% inner_join(cellAdj_t, by = c("predictor", "outcome")) %>%
+  mutate(fdr_cellAdj = p.adjust(p_cellAdj, method = "fdr")) %>%
+  mutate(nominal_repl = p_cellAdj < 0.05,
+         fdr_repl = fdr_cellAdj < 0.05,
+         same_direction = sign(t_notAdj) == sign(t_cellAdj)) 
+
+outcomes_map = c(
+  "cogng_demog_slope" = "Cognitive decline (global)",
+  "cogng_path_slope" = "Resilience (global)",
+  "tangsqrt_est_8reg" = "PHFtau tangle density",
+  "amylsqrt_est_8reg" = "Amyloid-β load",
+  "gpath" = "Global AD burden",
+  "tdp_st4" = "TDP-43 pathology",
+  "HIP_SCL_MID" = "Hippocampal sclerosis",
+  "CAA_4GP" = "Cerebral amyloid angiopathy",
+  "cvda_4gp2" = "Cerebral atherosclerosis",
+  "arteriol_scler" = "Arteriolosclerosis",
+  "apoe_count4" = "APOE ε4 allele count",
+  "ad_adnc" = "Pathological AD (ADNC)",
+  "ad_reagan" = "Pathological AD (NIA-Reagan)",
+  "ad_dementia_status" = "AD dementia status"
+)
+data4barplot$outcome = outcomes_map[data4barplot$outcome]
+
+# Summarise into replication categories
+plot_long <- data4barplot %>%
+  group_by(outcome) %>%
+  summarise(
+    `Robust to cell composition (nominal P < 0.05)`    = sum(nominal_repl & same_direction, na.rm = TRUE),
+    `Cell count dependent (not significant after adjusting for cell counts)`                   = sum(!nominal_repl, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  pivot_longer(-outcome, names_to = "category", values_to = "n") %>%
+  mutate(category = factor(category, levels = c(
+    "Cell count dependent (not significant after adjusting for cell counts)",
+    "Robust to cell composition (nominal P < 0.05)"
+  )))
+
+totals <- plot_long %>%
+  group_by(outcome,category) %>%
+  mutate(n = ifelse(is.na(n), 0, n)) %>%
+  group_by(outcome) %>%
+  summarise(total = sum(n),
+            replicated = sum(n[category == "Robust to cell composition (nominal P < 0.05)"]),
+            pct = round(replicated / total * 100, 1),
+            .groups = "drop") 
+
+(p_barrepl <- ggplot(plot_long, aes(y = outcome, x = n, fill = category)) +
+  geom_col(width = 0.65) +
+  geom_text(data = totals, aes(y = outcome, x = replicated, label = paste0(pct, "%")),
+            inherit.aes = FALSE, hjust = 1.2, colour = "white") +
+  scale_fill_manual(values = c("Robust to cell composition (nominal P < 0.05)" = "#CB454A",
+                               "Cell count dependent (not significant after adjusting for cell counts)" = "#898781")) +
+  labs(y = NULL, x = "N associations in the discovery", fill = NULL,
+       title = "Replication of associations with AD phenotypes after adjusting for cell counts") +
+  theme_classic() + theme(legend.position = "bottom", legend.direction = "vertical"))
+
+# Scatter of the z statistics with and without adjustment
+dat4plot <- inner_join(notAdj_t, cellAdj_t, by = c("predictor", "outcome")) %>%
+  mutate(signif = case_when(
+    fdr_notAdj < 0.05 & p_cellAdj < 0.05 ~ "Both",
+    fdr_notAdj < 0.05 & p_cellAdj >= 0.05 ~ "notAdj only (fdr < 0.05)",
+    fdr_notAdj >= 0.05 & p_cellAdj < 0.05 ~ "cellAdj only (p < 0.05)",
+    TRUE ~ "Neither"
+  )) %>%
+  mutate(highlight_labels = ifelse(signif != "Neither", gsub("_", " → ", predictor), NA))
+dat4plot$signif = factor(dat4plot$signif, levels = c("Both", "cellAdj only (p < 0.05)", "notAdj only (fdr < 0.05)", "Neither"))
+
+outcomes_groups_map = c(
+  "cogng_demog_slope" = "Cognition",
+  "cogng_path_slope" = "Cognition",
+  "tangsqrt_est_8reg" = "Pathology",
+  "amylsqrt_est_8reg" = "Pathology",
+  "gpath" = "Pathology",
+  "tdp_st4" = "Pathology",
+  "HIP_SCL_MID" = "Pathology",
+  "CAA_4GP" = "Vascular",
+  "cvda_4gp2" = "Vascular",
+  "arteriol_scler" = "Vascular",
+  "apoe_count4" = "Genetics",
+  "ad_adnc" = "Pathology",
+  "ad_reagan" = "Pathology",
+  "ad_dementia_status" = "Cognition"
+)
+
+dat4plot$group = outcomes_groups_map[dat4plot$outcome]
+
+(p_scatter <- ggplot(dat4plot, aes(x = t_notAdj, y = t_cellAdj)) +
+  geom_point(aes(color = signif, shape = group), alpha = 0.7) +
+  geom_abline(slope = 1, intercept = 0, color = "red") +
+  geom_smooth(method = "lm", se = FALSE, color = "black") +
+  ggpubr::stat_cor(method = "spearman") +  # Spearman correlation
+  ggrepel::geom_text_repel(aes(label = highlight_labels, color = signif), na.rm = TRUE, size = 3, show.legend = FALSE, seed = 1) +
+  scale_color_manual(
+    values = c("Both" = "purple", "cellAdj only (p < 0.05)" = "#1f78b4", "notAdj only (fdr < 0.05)" = "#e31a1c", "Neither" = "grey70")
+  ) +
+  scale_shape_manual(values = c("Cognition" = 16, "Pathology" = 17, "Vascular" = 15, "Genetics" = 18)) +
+  labs(x = axis_lab[["x"]], y = axis_lab[["y"]], color = "Significance", shape = "Phenotype category",
+       title = axis_lab[["title"]]) +
+  theme_bw())
+
+cairo_pdf(out_file("supp_fig21.pdf"), width = 8, height = 5, onefile = TRUE)
+print(p_scatter)
+dev.off()
+})
+```
+
+# Session info
+```{r session}
+sessionInfo()
+```
