@@ -1,0 +1,59 @@
+# Input and output paths, relative to this folder.
+mic_object: "../data/snrna_discovery/myeloid_seurat.Rdata"
+state_col: "state"
+donor_col: "projid"
+
+# Phenotypes and covariates (as in Discovery/cellchat_by_donor_downstream.Rmd)
+pheno_basic: "../data/phenotypes/rosmap_basic_phenotypes.rds"
+# The paper's phenotype file with ad_reagan (NIA-Reagan, 274 AD / 163 controls in discovery)
+pheno_reagan: "../data/phenotypes/snrna_phenotypes.Rdata"
+covariates: ["age_death", "msex", "educ"]
+# Outcomes with combined-cohort support (NIA-Reagan refit, Supplementary Table 23, FDR < 0.05). label: the outcome name in the
+# supplementary tables; family: how the paper fitted it (binomial = Firth logistic, gaussian = linear).
+outcomes:
+  tangles: {column: "tangsqrt_est_8reg", label: "PHFtau tangle", family: "gaussian", name: "PHFtau tangles"}
+  # Dichotomized NIA-Reagan, derived in 02_prepare_sce.R (add_reagan)
+  adnc: {column: "ad_reagan", label: "Pathological AD", family: "binomial", name: "Pathological AD (NIA-Reagan)"}
+  amyloid: {column: "amylsqrt_est_8reg", label: "Amyloid load", family: "gaussian", name: "Amyloid load"}
+  hs: {column: "HIP_SCL_MID", label: "Hippocampal sclerosis", family: "gaussian", name: "Hippocampal sclerosis"}
+  caa: {column: "CAA_4GP", label: "Cerebral amyloid angiopath", family: "gaussian", name: "CAA"}
+
+# MultiNicheNet group contrasts (04_key_pairs.R), one per outcome, each testing that outcome's key pairs.
+# tau and ad use the groups made in 02_prepare_sce.R (tau tertiles; AD vs CT). The others: split = tertile
+# (high vs low tertile across donors, middle left out), or the outcome values that form the low and high groups.
+# label: how the contrast is named in the output tables; min_cells, min_donors_per_group: optional per-contrast thresholds.
+mnn_contrasts:
+  tau: {outcome: tangles, label: "high vs low tertile"}
+  ad: {outcome: adnc, label: "AD vs control"}
+  amyloid_grp: {outcome: amyloid, split: tertile, label: "high vs low tertile"}
+  # Hippocampal sclerosis: few affected donors and its key pairs involve rare states (Mic.14-16), so this
+  # contrast uses >= 3 nuclei per donor (global: min_cells); 3 donors per group is the minimum for the model
+  hs_grp: {outcome: hs, low: [0], high: [1], label: "present vs absent (>= 3 nuclei)", min_cells: 3, min_donors_per_group: 3}
+  caa_grp: {outcome: caa, low: [0], high: [2, 3], label: "moderate-severe vs none"}
+
+# Ambient RNA (06_ligand_coupling.R): marker genes of other cell types that reach microglial
+# nuclei as ambient RNA; genes whose donor-level expression in a state correlates with these scores above
+# ambient_cor (Spearman) are treated as ambient-like
+ambient_markers:
+  neuron: ["SNAP25", "SYT1", "RBFOX3", "SLC17A7", "GAD1", "GAD2", "NRGN", "STMN2", "SYN1", "CAMK2A", "NEFL", "GRIN2B"]
+  oligodendrocyte: ["PLP1", "MBP", "MOBP", "MOG", "ST18"]
+ambient_cor: 0.5
+
+# Pseudobulk / MultiNicheNet settings (vignette recommends min_cells = 5 for rare cell types)
+min_cells: 5
+min_donors_per_group: 3
+n_cores: 2
+
+# Inputs of 04_key_pairs.R and 05_compare_cellchat.R, from the paper's supplementary tables: cell pairs with
+# refit FDR < 0.05 in the combined cohorts for the outcomes above (NIA-Reagan refit, Supplementary Table 23, with
+# the discovery refit estimates from Supplementary Table 16; scripts/03_make_key_cell_pairs.R), significant CellChat
+# interactions of the all-cell network (Supplementary Table 4) and the ligand and receptor genes of each
+# CellChatDB interaction
+key_pairs: "data/key_cell_pairs.tsv"
+cellchat_interactions: "data/cellchat_interactions_allcells.tsv"
+cellchat_lr_genes: "data/cellchat_lr_genes.tsv"
+
+# NicheNet v2 human networks (downloaded once by 01_get_nichenet_networks.R)
+nichenet_dir: "../data/nichenet_v2"
+
+output_dir: "../data/multinichenet_results/"

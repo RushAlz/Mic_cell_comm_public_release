@@ -1,0 +1,258 @@
+---
+title: "Myeloid cell-cell communication analysis"
+subtitle: "Donor-level support for the trait-associated interactions (MultiNicheNet)"
+author:  |
+ | Loren dos Santos
+ | Federal University of Parana
+ | Curitiba, PR, Brazil
+ |
+ | Katia Lopes
+ | Rush Alzheimer's Disease Center
+ | Chicago, IL, USA
+ |
+ | Ricardo Vialle
+ | Rush Alzheimer's Disease Center
+ | Chicago, IL, USA
+date: "`r Sys.Date()`"
+output:
+ rmarkdown::html_document:
+   theme: united
+   highlight: tango
+   code_folding: hide
+   toc: true
+   toc_float: true
+   df_print: paged
+   smooth_scroll: true
+   number_sections: false
+   self_contained: true
+---
+
+```{r setup, echo=FALSE}
+knitr::opts_chunk$set(warning = FALSE, message = FALSE, fig.align = "center")
+cfg <- yaml::read_yaml("config.yaml")
+OUT <- cfg$output_dir
+```
+```{r load.packages, echo=FALSE, message=FALSE, results='hide', warning=FALSE}
+library(dplyr)
+library(data.table)
+```
+
+```{js zoom-jquery, echo = FALSE}
+ $(document).ready(function() {
+    $('body').prepend('<div class=\"zoomDiv\"><img src=\"\" class=\"zoomImg\"></div>');
+    $('img:not(.zoomImg)').click(function() {
+      $('.zoomImg').attr('src', $(this).attr('src')).css({width: '100%'});
+      $('.zoomDiv').css({opacity: '1', width: 'auto', border: '1px solid white', borderRadius: '5px', position: 'fixed', top: '50%', left: '50%', marginRight: '-50%', transform: 'translate(-50%, -50%)', boxShadow: '0px 0px 50px #888888', zIndex: '50', overflow: 'auto', maxHeight: '100%'});
+    });
+    $('img.zoomImg').click(function() {
+      $('.zoomDiv').css({opacity: '0', width: '0%'});
+    });
+  });
+```
+
+```{r Helper Functions, echo = FALSE}
+createDT <- function(DF, caption="", scrollY=500){
+  data <- DT::datatable(DF, caption=caption,
+    extensions =  'Buttons',
+    options = list( dom = 'Bfrtip',
+                    buttons = c('copy', 'csv', 'excel', 'pdf', 'print'),
+                    scrollY = scrollY, scrollX=T, scrollCollapse = T, paging = F,
+                      columnDefs = list(list(className = 'dt-center', targets = "_all"))
+    )
+  )
+   return(data)
+}
+
+rd <- function(f) fread(file.path(OUT, f))
+```
+
+# Data input
+For each sender-receiver pair associated with neuropathology in the combined datasets (Supplementary Table 23,
+`data/key_cell_pairs.tsv`), the CellChat L-R interactions are tested with MultiNicheNet's donor-level pseudobulk
+modules: edgeR differential expression adjusted for age at death, sex and education, and NicheNet ligand activity
+on the receiver. CellChat's interactions are compared with the other expressed L-R pairs of the same cell pairs.
+
+The key cell pairs:
+
+```{r key_pairs}
+kp <- fread("data/key_cell_pairs.tsv")
+createDT(kp)
+```
+
+# Pipeline
+Run the scripts in `scripts/` in order from this folder (`MultiNicheNet/`); inputs and outputs are configured in `config.yaml`. The chunk below is not evaluated when knitting; the saved results in `../data/multinichenet_results/` are read.
+
+```{bash run, eval=F}
+Rscript scripts/01_get_nichenet_networks.R
+Rscript scripts/02_prepare_sce.R
+Rscript scripts/03_make_key_cell_pairs.R
+for mode in ad tau tangles tangles_min10 amyloid amyloid_grp caa caa_grp hs hs_grp; do
+  Rscript scripts/04_key_pairs.R "$mode"
+done
+Rscript scripts/05_compare_cellchat.R
+Rscript scripts/06_ligand_coupling.R
+for mode in ad tau tangles tangles_min10 amyloid amyloid_grp caa caa_grp hs hs_grp; do
+  Rscript scripts/04_key_pairs.R "${mode}_nucadj"
+done
+Rscript scripts/07_nuclei_covariate.R
+```
+
+# CellChat interactions vs other expressed L-R pairs
+Share of CellChat L-R pairs and of the other expressed pairs (background) with each kind of support, and the
+Cochran-Mantel-Haenszel odds ratio over the cell pairs of each trait.
+
+```{r overall}
+createDT(rd("compare_cellchat/overall.tsv.gz"))
+```
+
+The same comparison per cell pair:
+
+```{r cell_pairs}
+createDT(rd("compare_cellchat/cell_pair_summary.tsv.gz"))
+```
+
+# NicheNet ligand activity of CellChat ligands
+CellChat ligands in the top 10% of NicheNet ligand activity on the receiver, compared with expression-matched
+ligands (10,000 permutations), pooled over the key pairs of each contrast:
+
+```{r permutation}
+createDT(rd("coupling/nichenet_permutation.tsv.gz") %>% filter(sender == "All"))
+```
+
+Coupling of each CellChat ligand to the receivers CellChat pairs it with, compared with its other key-pair receivers:
+
+```{r specificity}
+createDT(rd("coupling/ligand_coupling_specificity.tsv.gz"))
+```
+
+# L-R gene DE with a nuclei-count covariate
+Differential expression of the ligand and receptor genes of the key pairs, with and without log(1 + nuclei of the
+tested state in the donor) as a covariate.
+
+```{r nuclei_covariate}
+createDT(rd("nuclei_covariate/summary.tsv.gz"))
+```
+
+# Figures and tables
+Supplementary Table 24 and Supplementary Figure S22. The eval=FALSE chunks build them from the MultiNicheNet outputs and write
+them to `../output/`; the report shows the saved table.
+
+```{r fig_setup, include=FALSE}
+source("../setup.R")
+```
+## Supplementary Table 24
+
+```{r supp_table24, eval=FALSE}
+# Supplementary Table 24: donor-level pseudobulk support for the CellChat interactions associated with neuropathology
+# (MultiNicheNet; Results "Donor-level expression partially supports inferred interactions", Supplementary Figure S22).
+#   supp_table24_lr_support.tsv  every CellChat L-R gene pair on the 45 associated sender -> receiver pairs, per trait:
+#                                support score = one point each for ligand up, receptor up and ligand activity (top 10%)
+#                                per contrast of that trait (max 3 per contrast; amyloid and tangles have two contrasts)
+#   supp_table24_tests.tsv       the summary tests of the text: CellChat vs other expressed L-R pairs (odds ratios),
+#                                ligand activity vs expression-matched ligands (permutation), and coupling specificity
+# Inputs: output_dir of config.yaml (written by scripts/05_compare_cellchat.R and scripts/06_ligand_coupling.R).
+suppressPackageStartupMessages(library(dplyr))
+rd <- function(f) data.table::fread(file.path(cfg$output_dir, f))
+mode_lab <- c(ad = "Pathological AD", tau = "PHFtau tangles (tertiles)", tangles = "PHFtau tangles", tangles_min10 = "PHFtau tangles, >= 10 nuclei per population",
+              amyloid = "Amyloid-beta load", amyloid_grp = "Amyloid-beta load (groups)", caa = "Cerebral amyloid angiopathy",
+              caa_grp = "Cerebral amyloid angiopathy (groups)", hs = "Hippocampal sclerosis", hs_grp = "Hippocampal sclerosis (groups)")
+
+rk <- rd("compare_cellchat/cellchat_pairs_ranked.tsv.gz") %>%
+  transmute(trait = group, sender, receiver, cellchat_interaction = interaction_name, ligand, receptor, support_score = score,
+            max_score, contrasts, ligand_logFC, ligand_min_p = signif(ligand_p, 3), receptor_logFC, receptor_min_p = signif(receptor_p, 3),
+            best_ligand_activity_percentile = round(best_activity_percentile, 3)) %>%
+  arrange(trait, desc(support_score / max_score), ligand_min_p * receptor_min_p)
+save_tsv(rk, "supp_table24_lr_support.tsv")
+
+ov <- rd("compare_cellchat/overall.tsv.gz") %>%
+  transmute(test = "CellChat L-R genes vs other expressed L-R pairs (Cochran-Mantel-Haenszel across cell pairs)",
+            contrast = mode_lab[mode], measure = support, cellchat = round(cellchat, 4), comparison = round(background, 4),
+            estimate = round(common_odds_ratio, 3), ci_low = round(ci_low, 3), ci_high = round(ci_high, 3), p = signif(p_cmh, 3), n = n_cell_pairs)
+pm <- rd("coupling/nichenet_permutation.tsv.gz") %>% filter(sender == "All") %>%
+  transmute(test = "CellChat ligands in the top 10% of ligand activity vs expression-matched ligands (10,000 permutations)",
+            contrast = mode_lab[mode], measure = "ligands in top 10%", cellchat = top10, comparison = round(expected_top10, 1),
+            estimate = round(top10 / expected_top10, 3), ci_low = NA, ci_high = NA, p = signif(p_top10, 3), n = n_ligands)
+sp <- rd("coupling/ligand_coupling_specificity.tsv.gz") %>%
+  transmute(test = "Donor-level ligand-response coupling, receivers paired by CellChat vs not paired (paired Wilcoxon)",
+            contrast = mode_lab[mode], measure = "mean coupling", cellchat = round(mean_on, 4), comparison = round(mean_off, 4),
+            estimate = NA, ci_low = NA, ci_high = NA, p = signif(p_paired_wilcoxon, 3), n = n_ligands)
+tests <- bind_rows(ov, pm, sp)
+save_tsv(tests, "supp_table24_tests.tsv")
+```
+
+```{r st24}
+createDT(head(data.table::fread("../output/tables/supp_table24_lr_support.tsv"), 1000), caption = "supp_table24_lr_support.tsv")
+createDT(data.table::fread("../output/tables/supp_table24_tests.tsv"), caption = "supp_table24_tests.tsv")
+```
+## Supplementary Figure S22
+
+```{r supp_fig22, eval=FALSE}
+# Supplementary Figure S22: donor-level pseudobulk support for the CellChat interactions (MultiNicheNet), from the
+# outputs of ../MultiNicheNet (05_compare_cellchat.R, 06_ligand_coupling.R). Panels:
+#  a  odds ratio of donor-level support, CellChat vs all other L-R pairs expressed in the same two populations, per support
+#     measure (compare_cellchat/overall.tsv.gz: continuous models and AD vs control)
+#  b  CellChat ligands among the top 10% NicheNet ligands of the receiver's upregulated genes, observed vs expected from
+#     expression-matched ligands (coupling/nichenet_permutation.tsv.gz; 10,000 permutations), by receiver
+# Inputs: the two files above, in output_dir of config.yaml. Output: supp_fig22.pdf in ../output/figures/.
+for (p in c("dplyr", "ggplot2", "patchwork")) suppressPackageStartupMessages(library(p, character.only = TRUE))
+res <- function(f) read.delim(file.path(cfg$output_dir, f))
+th <- theme_bw(base_size = 8) + theme(panel.grid.minor = element_blank())
+blue <- "#2a78d6"
+
+# ---- a: odds ratios
+OUT_A <- c(tangles = "PHFtau tangles", amyloid = "Amyloid-β load", caa = "Cerebral amyloid angiopathy", hs = "Hippocampal sclerosis",
+           ad = "Pathological AD\n(AD vs control)")
+SUPPORT <- c(de_support = "Ligand or receptor up", ligand_up = "Ligand up in sender",
+             receptor_up = "Receptor up in receiver", activity_support = "Ligand activity top 10%")
+XL <- c(0.05, 4)  # CIs cut at the axis ends (hippocampal sclerosis)
+a <- res("compare_cellchat/overall.tsv.gz") %>% filter(mode %in% names(OUT_A)) %>%
+  mutate(outcome = factor(OUT_A[mode], levels = rev(OUT_A)), support = factor(SUPPORT[support], levels = SUPPORT),
+         sig = ifelse(p_cmh < 0.05, "P < 0.05", "P ≥ 0.05"), lo = pmax(ci_low, XL[1]), hi = pmin(ci_high, XL[2]))
+pa <- ggplot(a, aes(common_odds_ratio, outcome)) +
+  geom_vline(xintercept = 1, colour = "grey30") +
+  geom_segment(aes(x = lo, xend = hi, yend = outcome), colour = blue) +
+  geom_point(aes(fill = sig), shape = 21, colour = blue) +
+  facet_wrap(~support, nrow = 1) +
+  scale_x_log10(limits = XL, breaks = c(0.1, 0.3, 1, 3)) +
+  scale_fill_manual(values = c("P < 0.05" = blue, "P ≥ 0.05" = "white"), name = "Cochran-Mantel-Haenszel") +
+  labs(x = "Odds ratio, CellChat vs other expressed L-R pairs (95% CI, pooled over the cell pairs)", y = NULL,
+       title = "Donor-level expression of CellChat ligands and receptors") +
+  th + theme(legend.position = "bottom")
+
+# ---- b: ligand activity, one point per key sender -> receiver pair (its own permutation test); the strip gives the
+# pooled test over all key pairs of the contrast ("All": summed counts against the summed null draws)
+OUT_B <- c(ad = "Pathological AD\n(AD vs control)", tau = "PHFtau tangles\n(high vs low tertile)",
+           amyloid_grp = "Amyloid-β load\n(high vs low tertile)", caa_grp = "CAA\n(moderate-severe vs none)",
+           hs_grp = "Hippocampal sclerosis\n(present vs absent)")
+RECV <- c("Mic.13", "Mic.12", "Other states")
+perm <- res("coupling/nichenet_permutation.tsv.gz") %>% filter(mode %in% names(OUT_B))
+all <- perm %>% filter(sender == "All") %>%
+  transmute(mode, strip = sprintf("%s\nAll: %d vs %.1f, %s", OUT_B[mode], top10, expected_top10,
+                                  ifelse(p_top10 < 0.001, "P < 0.001", sprintf("P = %.2f", p_top10))))
+b <- perm %>% filter(sender != "All") %>% left_join(all, by = "mode") %>%
+  mutate(group = factor(ifelse(receiver %in% c("Mic.12", "Mic.13"), receiver, "Other states"), levels = RECV),
+         excess = top10 - expected_top10, sig = ifelse(p_top10 < 0.05, "P < 0.05", "P ≥ 0.05"),
+         lab = ifelse(p_top10 < 0.05, ifelse(group == "Other states", paste(sender, "→", receiver), sender), ""),
+         outcome = factor(strip, levels = all$strip[match(names(OUT_B), all$mode)]))
+set.seed(1)
+pb <- ggplot(b, aes(group, excess)) +
+  geom_hline(yintercept = 0, colour = "grey30") +
+  geom_point(aes(fill = sig), shape = 21, colour = blue, position = position_jitter(width = 0.18, height = 0, seed = 1)) +
+  ggrepel::geom_text_repel(aes(label = lab), size = 2, position = position_jitter(width = 0.18, height = 0, seed = 1),
+                           min.segment.length = 0, max.overlaps = Inf) +
+  facet_wrap(~outcome, nrow = 1) +
+  scale_fill_manual(values = c("P < 0.05" = blue, "P ≥ 0.05" = "white"), guide = "none") +
+  labs(x = "Receiver population", y = "CellChat ligands in the top 10%,\nobserved minus expected",
+       title = "Ligand activity of CellChat ligands in the receiver, one point per sender-receiver pair (filled, P < 0.05; labels, sender)") +
+  th + theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+fig <- pa / pb + plot_annotation(tag_levels = "a")
+cairo_pdf(out_file("supp_fig22.pdf"), width = 9, height = 7)  # cairo for the beta and >= signs
+print(fig)
+invisible(dev.off())
+```
+
+# Session info
+```{r session}
+sessionInfo()
+```
