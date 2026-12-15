@@ -2,12 +2,16 @@
 title: "Cell communication analysis"
 subtitle: "Focused on myeloid cells"
 author:  |
- | Loren dos Santos 
- | Federal University of Parana 
- | Curitiba, PR, Brazil 
+ | Loren dos Santos
+ | Federal University of Parana
+ | Curitiba, PR, Brazil
  |
- | Katia Lopes 
- | Rush Alzheimer’s Disease Center
+ | Katia Lopes
+ | Rush Alzheimer's Disease Center
+ | Chicago, IL, USA
+ |
+ | Ricardo Vialle
+ | Rush Alzheimer's Disease Center
  | Chicago, IL, USA
 date: "`r Sys.Date()`"
 output: 
@@ -27,9 +31,23 @@ output:
 #This command clean all variables. BE CAREFULL!!! 
 rm(list = setdiff(ls(), lsf.str()))
 
-work_dir = "/pastel/Github_scripts/cell_comm_mic/discovery/"
-load("/pastel/projects/LR_Loren/scripts_450samples/check_qc_batch/mic_seurat_obj_437p_posQC.Rdata")
-load("/pastel/resources/20240409_snRNAseq_AMPAD/pheno4mic_sn.Rdata")
+work_dir = "../data/discovery_results/"
+load("../data/snrna_discovery/myeloid_seurat.Rdata")
+load("../data/phenotypes/snrna_phenotypes.Rdata")
+```
+
+```{r Helper Functions, echo = FALSE}
+createDT <- function(DF, caption="", scrollY=500){
+  data <- DT::datatable(DF, caption=caption,
+    extensions =  'Buttons',
+    options = list( dom = 'Bfrtip',
+                    buttons = c('copy', 'csv', 'excel', 'pdf', 'print'),
+                    scrollY = scrollY, scrollX=T, scrollCollapse = T, paging = F,
+                      columnDefs = list(list(className = 'dt-center', targets = "_all"))
+    )
+  )
+   return(data)
+}
 ```
 
 ```{r load.packages, echo=FALSE, message=FALSE, results='hide', warning=FALSE}
@@ -72,7 +90,6 @@ seurat_obj_437p@meta.data %>%
     full_width = FALSE
   )
 ```
-
 
 ```{r}
 # Phenotype table 
@@ -339,6 +356,190 @@ detected_genes_by_state %>%
 # write.table(detected_genes_by_state, file = paste0(work_dir, "detected_genes_by_state.txt"), sep = "\t", quote = F, row.names = F)
 ```
 
+# Figures and tables
+Table 1 and Supplementary Tables 1-3. The eval=FALSE chunks build them from the full inputs; the report shows the saved
+tables (`output/tables/`).
+
+```{r fig_setup, include=FALSE}
+source("../setup.R")
+```
+## Table 1
+
+Participants of the Discovery dataset.
+
+```{r table1, eval=FALSE}
+# Table 1: participants of the Discovery dataset
+# Source: computed here from the phenotype files; participant counts as in Discovery/read_discovery.Rmd
+
+# Every variable comes from snrna_phenotypes.Rdata, the phenotype release used in the analyses, when it has it; only variables
+# it lacks come from rosmap_basic_phenotypes.rds (a later release revises some values, e.g. global AD pathology 0.64 -> 0.65 median).
+# Binary pathology rows are No. (%) of participants with a non-missing value.
+# The manuscript keeps its published values for four rows taken from rosmap_basic_phenotypes.rds, which that release revises slightly:
+# length of follow-up 7.2 (4.6) [here 7.0 (4.5)], neuritic plaques 0.64 (0.02-1.30) [0.65 (0.02-1.34)],
+# diffuse plaques 0.54 (0.05-1.23) [0.55 (0.05-1.25)], macroscopic infarcts 162 (37.1) [163 (37.3)].
+seurat_obj_437p <- load_seurat_with_pheno()
+load(pheno_rdata)  # pheno: the analysis release (all its columns)
+pheno <- pheno %>% mutate(projid = as.character(projid)) %>% distinct(projid, .keep_all = TRUE)
+basic <- readRDS(pheno_basic_rds) %>% mutate(projid = as.character(projid))
+p <- seurat_obj_437p@meta.data %>%
+  distinct(projid) %>%
+  left_join(pheno, by = "projid") %>%
+  left_join(basic %>% select(projid, setdiff(names(basic), names(pheno))), by = "projid")
+
+mean_sd <- function(v, d = 1) sprintf(paste0("%.", d, "f (%.", d, "f)"), mean(v, na.rm = TRUE), sd(v, na.rm = TRUE))
+n_pct <- function(b) sprintf("%d (%.1f)", sum(b, na.rm = TRUE), 100 * mean(b, na.rm = TRUE))
+med_iqr <- function(v, d = 2) { q <- quantile(v, c(.5, .25, .75), na.rm = TRUE); sprintf(paste0("%.", d, "f (%.", d, "f-%.", d, "f)"), q[1], q[2], q[3]) }
+study_n <- with(as.data.frame(table(as.character(p$study))), paste0(Var1, " (n=", Freq, ")", collapse = ", "))  # character: no empty factor levels
+
+table1 <- tribble(
+  ~Description, ~Value,
+  "Participants (n)", as.character(nrow(p)),
+  "Study (n)", study_n,
+  "Age baseline, mean (SD), y", mean_sd(p$age_bl),
+  "Age at death, mean (SD), y", mean_sd(p$age_death),
+  "Female sex, No. (%)", n_pct(p$msex == 0),
+  "Educational level, mean (SD), y", mean_sd(p$educ),
+  # baseline to last cognitive visit: age at death minus time from last visit to death minus age at baseline
+  "Length of follow-up, mean (SD), y", mean_sd(p$age_death - p$time_lvgcog2dod - p$age_bl),
+  "MMSE score, median (IQR) - at baseline", med_iqr(p$cts_mmse30_bl, 1),
+  "Global cognition score, mean (SD) - at baseline", mean_sd(p$cogn_global_bl, 2),
+  "Global cognition score, mean (SD) - at death", mean_sd(p$cogn_global_lv, 2), # last valid visit
+  "MCI, No. (%)", n_pct(p$cogdx_3grp == 1),
+  "Dementia, No. (%)", n_pct(p$cogdx_3grp == 2),
+  "NIA-Reagan AD, No. (%) (intermediate or high likelihood)", n_pct(as.logical(p$ad_reagan)),
+  "Global AD pathologic score, median (IQR)", med_iqr(p$gpath),
+  "Neuritic plaques score, median (IQR)", med_iqr(p$PLAQ_N),
+  "Diffuse plaques score, median (IQR)", med_iqr(p$PLAQ_D),
+  "Neurofibrillary tangles score, median (IQR)", med_iqr(p$nft),
+  "Macroscopic infarcts, No. (%)", n_pct(p$CI_NUM2_GCT == 1),
+  "Microinfarcts, No. (%)", n_pct(p$CI_NUM2_MCT == 1),
+  "Neocortical Lewy bodies, No. (%)", n_pct(p$DLBdx == 3),
+  "TDP-43, No. (%) (beyond the amygdala)", n_pct(p$tdp_st4 >= 2),
+  "Hippocampal sclerosis, No. (%)", n_pct(p$HSpath_typ == 1),
+  "Amyloid angiopathy, No. (%) (moderate or severe)", n_pct(p$CAA_4GP >= 2),
+  "Atherosclerosis, No. (%) (moderate or severe)", n_pct(p$cvda_4gp2 >= 2),
+  "Arteriolosclerosis, No. (%) (moderate or severe)", n_pct(p$arteriol_scler >= 2),
+  "APOE ε4, No. (%)", n_pct(grepl("4", p$apoe_genotype))
+)
+save_tsv(table1, "table1.tsv")
+```
+
+```{r t1}
+createDT(head(data.table::fread("../output/tables/table1.tsv"), 1000), caption = "table1.tsv")
+```
+
+## Supplementary Table 1
+
+Nuclei per participant and myeloid population in the Discovery dataset (random participant IDs).
+
+```{r supp_table01, eval=FALSE}
+# Supplementary Table 1: nuclei per participant and myeloid population in the Discovery dataset
+# Counts per participant and state with the AD/CT group (NIA-Reagan).
+# No other phenotypes: ROSMAP phenotype data are requested from RADC (see Data availability).
+# Participants and nuclei get random IDs (P001, N00001); the mapping is kept in output/private/ (gitignored, never
+# published). It is created once with an unseeded shuffle and reused, so the IDs stay stable between runs.
+library(Seurat)
+library(tidyr)
+
+seu <- load_seurat_with_pheno()
+md <- seu@meta.data %>% tibble::rownames_to_column("barcode") %>%
+  mutate(group = ifelse(ad_reagan, "AD", "CT"))
+states <- c(paste0("Mic.", 1:16), "Macrophages", "Monocytes")
+
+priv <- "../output/private"; dir.create(priv, showWarnings = FALSE, recursive = TRUE)
+id_map <- function(file, old, col, prefix, width) {
+  f <- file.path(priv, file)
+  if (!file.exists(f)) {
+    set.seed(NULL) # random, not reproducible from the code
+    o <- sample(unique(old))
+    fwrite(setNames(data.frame(o, sprintf(paste0(prefix, "%0", width, "d"), seq_along(o))), c(col, sub("_map.tsv", "", sub("supp_table01_", "", file)))), f, sep = "\t")
+  }
+  m <- fread(f)
+  m[[2]][match(old, m[[col]])]
+}
+md$participant <- id_map("supp_table01_participant_map.tsv", md$individualID, "individualID", "P", 3)
+
+by_participant <- md %>% count(participant, group, state) %>%
+  mutate(state = factor(state, levels = states)) %>%
+  pivot_wider(names_from = state, values_from = n, values_fill = 0, names_expand = TRUE) %>%
+  mutate(total = rowSums(across(all_of(states)))) %>% arrange(group, participant)
+save_tsv(by_participant, "supp_table01_nuclei_by_participant.tsv")
+```
+
+```{r st1}
+createDT(head(data.table::fread("../output/tables/supp_table01_nuclei_by_participant.tsv"), 1000), caption = "supp_table01_nuclei_by_participant.tsv")
+```
+
+## Supplementary Table 2
+
+Description of the myeloid subpopulations.
+
+```{r supp_table02, eval=FALSE}
+# Supplementary Table 2: description of the myeloid subpopulations
+# Source: curated text, summarised from Green et al. 2024 (Monocytes described by their marker profile).
+
+surv  <- "Surveilling (CX3CR1+) (P2RY12+)."
+react <- "Reacting (TMEM163+) (IL-4R+)."
+redox <- "Enhanced redox (FTH1+) (FTL+). Translation, ribosome biogenesis, ferric iron binding."
+lipid <- "Lipid associated (APOE+) (ADAM10+) (GPNMB+). Foam cell differentiation, regulation of cholesterol storage, lipid metabolic/catabolic process."
+t2 <- tribble(
+  ~State, ~Description,
+  "Mic.1", "Proliferative (TOP2A+). Cell cycle and DNA replication.",
+  "Mic.2", paste(surv, "Glial cell migration, GTPase activity."),
+  "Mic.3", paste(surv, "Glial cell migration, GTPase activity."),
+  "Mic.4", paste(surv, "Glial cell migration, GTPase activity."),
+  "Mic.5", paste(surv, "Neuronal system, microtubule, Rho GTPase."),
+  "Mic.6", paste(react, "Macrophage migration and activation, signalling by interleukins, unfolded protein response, phagocytosis."),
+  "Mic.7", paste(react, "Macrophage migration and activation, signalling by interleukins, unfolded protein response, phagocytosis."),
+  "Mic.8", paste(react, "Myeloid cell differentiation."),
+  "Mic.9", paste(redox, "(P2RY12+). Surveilling-redox."),
+  "Mic.10", paste(redox, "(TMEM163+). Reacting-redox."),
+  "Mic.11", "Stress response (HSPH1+) (DNAJB1+) (NLRP1+). Heat stress, unfolded proteins, inflammasome.",
+  "Mic.12", paste(lipid, "(CPM+)."),
+  "Mic.13", paste(lipid, "(PTPRG+) (SPP1+) (TREM2+)."),
+  "Mic.14", "Interferon response (IFI16+) (IFIT2/3+). Interferon signalling, response to virus.",
+  "Mic.15", "Inflammatory (CD83+) (CCL3/4+). Immune response, cell chemotaxis, cell migration, regulation of adhesion, phagocytosis, interleukin signaling.",
+  "Mic.16", "Signaling by nuclear receptors (SERPINE1+).",
+  "Macrophages", "MRC1+.",
+  "Monocytes", "Blood monocyte profile (VCAN+, FCN1+, S100A8/9+, LYZ+); location (parenchymal or intravascular) unknown."
+)
+save_tsv(t2, "supp_table02.tsv")
+```
+
+```{r st2}
+createDT(head(data.table::fread("../output/tables/supp_table02.tsv"), 1000), caption = "supp_table02.tsv")
+```
+
+## Supplementary Table 3
+
+Nuclei and detected genes per state.
+
+```{r supp_table03, eval=FALSE}
+# Supplementary Table 3: number of cells and detected genes per state
+# Source: Discovery/read_discovery.Rmd
+
+load(seurat_rdata) # seurat_obj_437p
+
+detected_genes_by_state <- seurat_obj_437p@meta.data %>%
+  group_by(state) %>%
+  summarise(
+    n_nuclei = n(),
+    mean_detected_genes = mean(nFeature_SCT),
+    median_detected_genes = median(nFeature_SCT),
+    sd_detected_genes = sd(nFeature_SCT),
+    min_detected_genes = min(nFeature_SCT),
+    max_detected_genes = max(nFeature_SCT)
+  ) %>%
+  arrange(desc(mean_detected_genes))
+
+# Rows ordered by number of nuclei, with their rank
+detected_genes_by_state <- detected_genes_by_state %>% arrange(desc(n_nuclei)) %>% mutate(rank_by_n_nuclei = row_number(), .before = 1)
+save_tsv(detected_genes_by_state, "supp_table03_cells_genes_by_state.tsv")
+```
+
+```{r st3}
+createDT(head(data.table::fread("../output/tables/supp_table03_cells_genes_by_state.tsv"), 1000), caption = "supp_table03_cells_genes_by_state.tsv")
+```
 
 # Session info
 ```{r}

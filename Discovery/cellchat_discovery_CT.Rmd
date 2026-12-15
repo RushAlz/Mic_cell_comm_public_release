@@ -1,13 +1,17 @@
 ---
-title: "Myeloid cell–cell communication analysis"
+title: "Myeloid cell-cell communication analysis"
 subtitle: "Cellchat pipeline"
 author:  |
- | Loren dos Santos 
- | Federal University of Parana 
- | Curitiba, PR, Brazil 
+ | Loren dos Santos
+ | Federal University of Parana
+ | Curitiba, PR, Brazil
  |
- | Katia Lopes 
- | Rush Alzheimer’s Disease Center
+ | Katia Lopes
+ | Rush Alzheimer's Disease Center
+ | Chicago, IL, USA
+ |
+ | Ricardo Vialle
+ | Rush Alzheimer's Disease Center
  | Chicago, IL, USA
 date: "`r Sys.Date()`"
 output: 
@@ -27,9 +31,22 @@ output:
 #This command clean all variables. BE CAREFULL!!! 
 rm(list = setdiff(ls(), lsf.str()))
 
-work_dir = "/pastel/Github_scripts/cell_comm_mic/discovery/"
-load("/pastel/projects/LR_Loren/scripts_450samples/check_qc_batch/mic_seurat_obj_437p_posQC.Rdata")
-load("/pastel/resources/20240409_snRNAseq_AMPAD/pheno4mic_sn.Rdata")
+work_dir = "../data/discovery_results/"
+load("../data/snrna_discovery/myeloid_seurat.Rdata")
+load("../data/phenotypes/snrna_phenotypes.Rdata")
+```
+
+```{js zoom-jquery, echo = FALSE}
+ $(document).ready(function() {
+    $('body').prepend('<div class=\"zoomDiv\"><img src=\"\" class=\"zoomImg\"></div>');
+    $('img:not(.zoomImg)').click(function() {
+      $('.zoomImg').attr('src', $(this).attr('src')).css({width: '100%'});
+      $('.zoomDiv').css({opacity: '1', width: 'auto', border: '1px solid white', borderRadius: '5px', position: 'fixed', top: '50%', left: '50%', marginRight: '-50%', transform: 'translate(-50%, -50%)', boxShadow: '0px 0px 50px #888888', zIndex: '50', overflow: 'auto', maxHeight: '100%'});
+    });
+    $('img.zoomImg').click(function() {
+      $('.zoomDiv').css({opacity: '0', width: '0%'});
+    });
+  });
 ```
 
 ```{r Helper Functions, echo = FALSE}
@@ -108,7 +125,7 @@ length(unique(mic_cells_CT$projid))
 ```
 
 ## Cellchat object 
-```{r cellchat, warning=FALSE}
+```{r cellchat, warning=FALSE, eval=FALSE}
 cellchat_CT <- createCellChat(object = mic_cells_CT, 
                            group.by = "state",
                            assay = "SCT") 
@@ -116,10 +133,17 @@ cellchat_CT <- createCellChat(object = mic_cells_CT,
 cellchat_CT
 ```
 
+```{r cellchat_saved}
+# CellChat object saved by the save_cellchat chunk
+load(paste0(work_dir, "cellchat_CT.Rdata"))
+groupSize <- as.numeric(table(cellchat_CT@idents)) # number of cells by state
+cellchat_CT
+```
+
 ## L-R interaction database
 CellChatDB is a manually curated database of literature-supported ligand-receptor interactions in human. 
 
-```{r database}
+```{r database, eval=FALSE}
 CellChatDB <- CellChatDB.human 
 showDatabaseCategory(CellChatDB)
 
@@ -138,7 +162,7 @@ cellchat_CT@DB <- CellChatDB.use
 
 ## Preprocessing the data
 Our data was QC before the Cellchat pipeline, as described by Green et al. Nature, 2024. 
-```{r subset}
+```{r subset, eval=FALSE}
 cellchat_CT <- subsetData(cellchat_CT) # This step is necessary even if using the whole database
 # future::plan("multisession", workers = 4) # do parallel
 cellchat_CT <- identifyOverExpressedGenes(cellchat_CT)
@@ -150,7 +174,7 @@ cellchat_CT <- smoothData(cellchat_CT, adj = PPI.human) # optional
 CellChat infers the biologically significant cell-cell communication by assigning each interaction with a probability value and performing a permutation test. CellChat models the probability of cell-cell communication by integrating gene expression with prior known knowledge of the interactions between signaling ligands, receptors and their cofactors using the law of mass action.
 
 The default 'triMean' parameter can be too stringent for this dataset, so we decided to use the 'truncatedMean'.
-```{r comm_cell}
+```{r comm_cell, eval=FALSE}
 # Compute the communication probability and infer cellular communication network
 cellchat_CT <- computeCommunProb(cellchat_CT, type = "truncatedMean", trim = 0.1) # default = triMean
 
@@ -165,7 +189,7 @@ head(df.net)
 ```
 
 ## Cell-cell comm pathway 
-```{r comm_path}
+```{r comm_path, eval=FALSE}
 # Infer the cell-cell communication at a signaling pathway level
 cellchat_CT <- computeCommunProbPathway(cellchat_CT)
 cellchat_CT@netP$pathways
@@ -174,10 +198,16 @@ cellchat_CT@netP$pathways
 
 ## Aggregated cell-cell comm
 Counting the number of links or summarizing the communication probability. 
-```{r agg, fig.width=10, fig.height=6}
+```{r agg, fig.width=10, fig.height=6, eval=FALSE}
 # Calculate the aggregated cell-cell communication network
 cellchat_CT <- aggregateNet(cellchat_CT)
 groupSize <- as.numeric(table(cellchat_CT@idents)) # number of cells by state 
+par(mfrow = c(1,2), xpd=TRUE)
+netVisual_circle(cellchat_CT@net$count, vertex.weight = groupSize, weight.scale = T, label.edge= F, title.name = "Number of interactions")
+netVisual_circle(cellchat_CT@net$weight, vertex.weight = groupSize, weight.scale = T, label.edge= F, title.name = "Interaction weights/strength")
+```
+
+```{r agg_saved, fig.width=10, fig.height=6}
 par(mfrow = c(1,2), xpd=TRUE)
 netVisual_circle(cellchat_CT@net$count, vertex.weight = groupSize, weight.scale = T, label.edge= F, title.name = "Number of interactions")
 netVisual_circle(cellchat_CT@net$weight, vertex.weight = groupSize, weight.scale = T, label.edge= F, title.name = "Interaction weights/strength")
@@ -194,8 +224,12 @@ createDT(as.data.frame(cellchat_CT@net$weight))
 ```
 
 ### Centrality scores
-```{r cent}
+```{r cent, eval=FALSE}
 cellchat_CT <- netAnalysis_computeCentrality(cellchat_CT, slot.name = "netP")
+cellchat_CT@netP$centr$SPP1
+```
+
+```{r cent_saved}
 cellchat_CT@netP$centr$SPP1
 ```
 
@@ -218,7 +252,7 @@ createDT(as.data.frame(cellchat_CT@LR$LRsig)) # LRsig comes from the identifyOve
 ```
 
 ## Save tables 
-```{r save}
+```{r save, eval=FALSE}
 # Interações LR com informações de source e target
 
 LRs_AD <- cellchat_CT@net$LRs
@@ -236,7 +270,7 @@ message(paste0("Number of unique pathways: "), length(unique(cellchat_CT@netP$pa
 ```
 
 ## Centrality scores LR slot
-```{r slot}
+```{r slot, eval=FALSE}
 cellchat_CT <- netAnalysis_computeCentrality(cellchat_CT, slot.name = "net")
 ```
 
@@ -385,14 +419,14 @@ From the tutorial: "This analysis can be done for outgoing and incoming signalin
 
 ## Select k outgoing
 Infer the number of patterns
-```{r k}
+```{r k, eval=FALSE}
 selectK(cellchat_CT, pattern = "outgoing")
 ```
 
 Both cophenetic and silhouette values begin to drop suddenly when the number of outgoing patterns is 6.
 
 ### Heatmap 
-```{r hm_nmf, warning=F, fig.height=20, fig.width=10}
+```{r hm_nmf, warning=F, fig.height=20, fig.width=10, eval=FALSE}
 nPatterns = 6
 cellchat_CT <- identifyCommunicationPatterns(cellchat_CT, 
                                                pattern = "outgoing", 
@@ -404,6 +438,13 @@ cellchat_CT <- identifyCommunicationPatterns(cellchat_CT,
                                                height = 18,
                                                font.size = 8
                                                )
+```
+
+```{r hm_nmf_saved, fig.height=10, fig.width=7}
+# Outgoing patterns as saved in cellchat_CT.Rdata
+source("../setup.R")
+library(ComplexHeatmap)
+draw_pattern_heatmaps(cellchat_CT@netP$pattern$outgoing$pattern)
 ```
 
 ### River plot {.tabset .tabset-fade .tabset-pills}
@@ -510,14 +551,14 @@ netAnalysis_dot(cellchat_CT,
 
 ## Select k incoming
 Infer the number of patterns
-```{r k_i}
+```{r k_i, eval=FALSE}
 selectK(cellchat_CT, pattern = "incoming")
 ```
 
 ## Incoming 
 ### Heatmap {.tabset .tabset-fade .tabset-pills} 
 #### nPatterns = 2 {.tabset .tabset-fade .tabset-pills}
-```{r nmf_i, warning=F, fig.height=15, fig.width=10}
+```{r nmf_i, warning=F, fig.height=15, fig.width=10, eval=FALSE}
 nPatterns = 2
 cellchat_CT <- identifyCommunicationPatterns(cellchat_CT, 
                                                pattern = "incoming", 
@@ -532,7 +573,7 @@ cellchat_CT <- identifyCommunicationPatterns(cellchat_CT,
 ```
 
 #### nPatterns = 3 {.tabset .tabset-fade .tabset-pills}
-```{r nmf_i_3, warning=F, fig.height=15, fig.width=10}
+```{r nmf_i_3, warning=F, fig.height=15, fig.width=10, eval=FALSE}
 nPatterns = 3
 cellchat_CT <- identifyCommunicationPatterns(cellchat_CT, 
                                                pattern = "incoming", 
@@ -547,7 +588,7 @@ cellchat_CT <- identifyCommunicationPatterns(cellchat_CT,
 ```
 
 #### nPatterns = 4 {.tabset .tabset-fade .tabset-pills}
-```{r nmf_i_4, warning=F, fig.height=15, fig.width=10}
+```{r nmf_i_4, warning=F, fig.height=15, fig.width=10, eval=FALSE}
 nPatterns = 4
 cellchat_CT <- identifyCommunicationPatterns(cellchat_CT, 
                                                pattern = "incoming", 
@@ -559,6 +600,11 @@ cellchat_CT <- identifyCommunicationPatterns(cellchat_CT,
                                                height = 18,
                                                font.size = 8
                                                )
+```
+
+```{r nmf_i_4_saved, fig.height=10, fig.width=7}
+# Incoming patterns (k = 4) as saved in cellchat_CT.Rdata
+draw_pattern_heatmaps(cellchat_CT@netP$pattern$incoming$pattern)
 ```
 
 ```{r nmf_i_5, warning=F, fig.height=15, fig.width=10, eval=FALSE}
@@ -707,7 +753,7 @@ netAnalysis_dot(cellchat_CT,
 Classification learning analysis of signaling networks.Cellchat is able to quantify the similarity between all significant signaling pathways and then group them based on their cellular communication network similarity. 
 
 ### Functional similarity
-```{r uwot, fig.width=10, fig.height=8, warning=FALSE}
+```{r uwot, fig.width=10, fig.height=8, warning=FALSE, eval=FALSE}
 cellchat_CT <- computeNetSimilarity(cellchat_CT, type = "functional")
 cellchat_CT <- netEmbedding(cellchat_CT, type = "functional", umap.method = "uwot")
 #> Manifold learning of the signaling networks for a single dataset
@@ -717,8 +763,13 @@ cellchat_CT <- netClustering(cellchat_CT, type = "functional")
 netVisual_embedding(cellchat_CT, type = "functional", label.size = 3.5)
 ```
 
+```{r uwot_saved, fig.width=10, fig.height=8, warning=FALSE}
+# Embedding and clusters as saved in cellchat_CT.Rdata
+netVisual_embedding(cellchat_CT, type = "functional", label.size = 3.5)
+```
+
 # Save object 
-```{r save_cellchat}
+```{r save_cellchat, eval=FALSE}
 # saveRDS(cellchat_CT, file = paste0(work_dir, "cellchat_CT.Rdata"))
 save(cellchat_CT, file = paste0(work_dir, "cellchat_CT.Rdata"))
 ```
@@ -727,8 +778,4 @@ save(cellchat_CT, file = paste0(work_dir, "cellchat_CT.Rdata"))
 ```{r}
 sessionInfo()
 ```
-
-
-
-
 

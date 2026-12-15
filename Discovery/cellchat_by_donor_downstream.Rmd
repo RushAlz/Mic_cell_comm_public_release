@@ -1,17 +1,17 @@
 ---
-title: "Myeloid cell–cell communication analysis"
+title: "Myeloid cell-cell communication analysis"
 subtitle: "Cellchat by donor"
 author:  |
- | Loren dos Santos 
- | Federal University of Parana 
- | Curitiba, PR, Brazil 
+ | Loren dos Santos
+ | Federal University of Parana
+ | Curitiba, PR, Brazil
  |
- | Katia Lopes 
- | Rush Alzheimer’s Disease Center
+ | Katia Lopes
+ | Rush Alzheimer's Disease Center
  | Chicago, IL, USA
  |
  | Ricardo Vialle
- | Rush Alzheimer’s Disease Center
+ | Rush Alzheimer's Disease Center
  | Chicago, IL, USA
 date: "`r Sys.Date()`"
 output: 
@@ -28,17 +28,10 @@ output:
 ---
 
 ```{r clean.variables, echo=FALSE}
-#This command clean all variables. BE CAREFULL!!! 
-rm(list = setdiff(ls(), lsf.str()))
-
 # Dot not show warnings in the knitted document
 knitr::opts_chunk$set(warning = FALSE, message = FALSE)
 
-work_dir = "/pastel/Github_scripts/cell_comm_mic/discovery/"
-```
-
-```{css zoom-lib-src, echo = FALSE, eval=F}
-script src = "https://ajax.googleapis.com/ajax/libs/jquery/3.4.1/jquery.min.js"
+work_dir = "../data/discovery_results/"
 ```
 
 ```{js zoom-jquery, echo = FALSE}
@@ -60,12 +53,12 @@ script src = "https://ajax.googleapis.com/ajax/libs/jquery/3.4.1/jquery.min.js"
 createDT <- function(DF, caption="", scrollY=500){
   data <- DT::datatable(DF, caption=caption,
     extensions =  'Buttons',
-    options = list( dom = 'Bfrtip', 
-                    buttons = c('copy', 'csv', 'excel', 'pdf', 'print'), 
-                    scrollY = scrollY, scrollX=T, scrollCollapse = T, paging = F,  
+    options = list( dom = 'Bfrtip',
+                    buttons = c('copy', 'csv', 'excel', 'pdf', 'print'),
+                    scrollY = scrollY, scrollX=T, scrollCollapse = T, paging = F,
                       columnDefs = list(list(className = 'dt-center', targets = "_all"))
     )
-  ) 
+  )
    return(data)
 }
 ```
@@ -85,35 +78,22 @@ options(stringsAsFactors = FALSE)
 ```
 
 # Data input
-CellChat was used to analyze cell–cell communication in myeloid cells from each donor in the discovery dataset.
+CellChat was used to analyze cell-cell communication in myeloid cells from each donor in the discovery dataset.
 
 ```{r input_data, fig.height=6, fig.width=8, eval=T}
-dir_by_donor = "/pastel/projects/LR_Loren/by_donor/"
+dir_by_donor = "../data/cellchat_by_donor/discovery/"
 
-cellchat_objs = list.files(dir_by_donor, pattern = "^cellchat_.*\\.RDS$", full.names = TRUE)
-df.net_files = list.files(dir_by_donor, pattern = "^df_net_LR_.*\\.tsv\\.gz$", full.names = TRUE)
-df.netP_files = list.files(dir_by_donor, pattern = "^df_net_pathway_.*\\.tsv\\.gz$", full.names = TRUE)
 df.weights_files = list.files(dir_by_donor, pattern = "^df_weights_.*\\.tsv\\.gz$", full.names = TRUE)
-df.count_files = list.files(dir_by_donor, pattern = "^df_count_.*\\.tsv\\.gz$", full.names = TRUE)
-message(paste0("Number of CellChat objects: ", length(cellchat_objs)))
 
 df_weights = map_df(df.weights_files, fread)
 df_weights$projid = sprintf("%08d",df_weights$projid)
-head(df_weights)
 ```
 
 ```{r}
-load("/pastel/projects/LR_Loren/scripts_450samples/check_qc_batch/mic_seurat_obj_437p_posQC.Rdata")
-# load("/pastel/resources/20240409_snRNAseq_AMPAD/pheno4mic_sn.Rdata")
-pheno = readRDS("/pastel/resources/phenotypes/basic_Feb2026.rds")
+load("../data/snrna_discovery/myeloid_seurat.Rdata")
+pheno = readRDS("../data/phenotypes/rosmap_basic_phenotypes.rds")
 
 # Phenotype table 
-# table(pheno$HIP_SCL_MID, useNA = "ifany")
-# table(pheno$tdp_st4, useNA = "ifany") # 0 = None, 1 = Amygdala, 2 = Amygdala+Limbic, 3 = Amygdala+Limbic+Neocortical
-# table(pheno$CAA_4GP, useNA = "ifany") # 0 = None, 1 = Mild, 2 = Moderate, 3 = Severe
-# table(pheno$cvda_4gp2, useNA = "ifany") # 0 = None/Possible, 1 = Mild, 2 = Moderate, 3 = Severe
-# table(pheno$arteriol_scler, useNA = "ifany") # 0 = None, 1 = Mild, 2 = Moderate, 3 = Severe
-# table(pheno$ad_adnc, useNA = "ifany")
 
 correct_barcode <- colnames(seurat_obj_437p[['SCT']])
 rownames(seurat_obj_437p@meta.data) <- correct_barcode
@@ -150,22 +130,12 @@ pheno_437 <- pheno_filt %>% filter(projid %in% projids_seurat)
 ## Run association tests
 
 ```{r eval=F}
-source("/pastel/Github_scripts/OtherProjects/PD_PRS/run_regressions_v5_adjcov.R")
+source("../Discovery/run_regressions_v5_adjcov.R")
 covariates = c("age_death","msex", "educ")
 
 gaussian_outcomes <- c(
   "cogng_demog_slope",
-  # "cognep_demog_slope",
-  # "cognse_demog_slope",
-  # "cognpo_demog_slope",
-  # "cognps_demog_slope",
-  # "cognwo_demog_slope",
   "cogng_path_slope",
-  # "cognep_path_slope",
-  # "cognse_path_slope",
-  # "cognpo_path_slope",
-  # "cognps_path_slope",
-  # "cognwo_path_slope",
   "tangsqrt_est_8reg",
   "amylsqrt_est_8reg",
   "gpath",
@@ -199,23 +169,12 @@ saveRDS(res_test, file = paste0(work_dir, "cellchat_by_donor_trait_association_r
 ```
 
 ```{r fig.height=10, fig.width=15, eval=T}
-source("/pastel/Github_scripts/OtherProjects/PD_PRS/run_regressions_v5_adjcov.R")
+source("../Discovery/run_regressions_v5_adjcov.R")
 res_test = readRDS(paste0(work_dir, "cellchat_by_donor_trait_association_results.rds"))
 
-# cairo_pdf(file = paste0(work_dir, "hm_associations.pdf"), width = 12, height = 10)
 gaussian_outcomes_map = c(
   "cogng_demog_slope" = "Cognitive decline (global)",
-  # "cognep_demog_slope" = "Cognitive decline (episodic)",
-  # "cognse_demog_slope" = "Cognitive decline (semantic)",
-  # "cognpo_demog_slope" = "Cognitive decline (perceptual orientation)",
-  # "cognps_demog_slope" = "Cognitive decline (processing speed)",
-  # "cognwo_demog_slope" = "Cognitive decline (working memory)",
   "cogng_path_slope" = "Resilience (global)",
-  # "cognep_path_slope" = "Resilience (episodic)",
-  # "cognse_path_slope" = "Resilience (semantic)",
-  # "cognpo_path_slope" = "Resilience (perceptual orientation)",
-  # "cognps_path_slope" = "Resilience (processing speed)",
-  # "cognwo_path_slope" = "Resilience (working memory)",
   "tangsqrt_est_8reg" = "PHFtau tangle density",
   "amylsqrt_est_8reg" = "Amyloid-β load",
   "gpath" = "Global AD burden",
@@ -228,17 +187,7 @@ gaussian_outcomes_map = c(
 )
 gaussian_groups_map = c(
   "cogng_demog_slope" = "Cognition",
-  # "cognep_demog_slope" = "Cognition",
-  # "cognse_demog_slope" = "Cognition",
-  # "cognpo_demog_slope" = "Cognition",
-  # "cognps_demog_slope" = "Cognition",
-  # "cognwo_demog_slope" = "Cognition",
   "cogng_path_slope" = "Cognition",
-  # "cognep_path_slope" = "Cognition",
-  # "cognse_path_slope" = "Cognition",
-  # "cognpo_path_slope" = "Cognition",
-  # "cognps_path_slope" = "Cognition",
-  # "cognwo_path_slope" = "Cognition",
   "tangsqrt_est_8reg" = "Pathology",
   "amylsqrt_est_8reg" = "Pathology",
   "gpath" = "Pathology",
@@ -281,8 +230,10 @@ res_ht = create_combined_visualization(
   show_truncation_arrows = F,
   cluster_rows = T
 )
-# dev.off()
 
+```
+
+```{r save_results, eval=FALSE}
 saveRDS(res_ht$row_order, file = paste0(work_dir, "heatmap_row_col_order.rds"))
 save(res_test, file = paste0(work_dir, "res_test_discovery.Rdata"))
 write.table(res_test$all_stats_df, file = paste0(work_dir, "res_test_all_stats_df_discovery.txt"), sep = "\t", quote = F, row.names = F)
@@ -290,6 +241,240 @@ write.table(res_test$all_stats_df, file = paste0(work_dir, "res_test_all_stats_d
 write.table(res_test$matrix_effects, file = paste0(work_dir, "res_test_matrix_effects_discovery.txt"), sep = "\t", quote = F, row.names = T)
 
 write.table(res_test$matrix_pvalue, file = paste0(work_dir, "res_test_matrix_pvalues_discovery.txt"), sep = "\t", quote = F, row.names = T)
+```
+
+# Figures and tables
+Figure 5 and Supplementary Table 19. The eval=FALSE chunks build them from the full inputs and write to
+`output/tables/` and `output/figures/`; the report shows the saved tables. They read the refit
+of Robustness/robustness.Rmd (`../data/robustness_results/refit_discovery.tsv.gz`), so run its refit chunks first.
+
+```{r fig_setup, include=FALSE}
+source("../setup.R")
+```
+## Figure 5
+
+```{r fig5, eval=FALSE}
+local({
+# Figure 5: a) trait-association heatmap and forest plot, with marks for associations robust to nuclei counts;
+#           b) L-R pairs with the largest AD/CT change on the links of the associations in a.
+# Inputs:  data/discovery_results (association results, merged AD/CT CellChat object), data/robustness_results/refit_discovery.tsv.gz
+#          (Robustness/robustness.Rmd, refit chunks), ../Spatial/results/myeloid_gene_expression.csv
+# Outputs: fig5a.pdf, fig5b.pdf, fig5b_links_all.tsv
+
+library(ComplexHeatmap)
+library(circlize)
+source(regressions_R) # run_module_trait_association_fast(), create_combined_visualization()
+work_dir <- disc_dir
+
+# Panel a: donor-level trait associations (effect matrix from Discovery/cellchat_by_donor_downstream.Rmd)
+res_test = readRDS(paste0(work_dir, "cellchat_by_donor_trait_association_results.rds"))
+
+gaussian_outcomes_map = c(
+  "cogng_demog_slope" = "Cognitive decline (global)",
+  "cogng_path_slope" = "Resilience (global)",
+  "tangsqrt_est_8reg" = "PHFtau tangle density",
+  "amylsqrt_est_8reg" = "Amyloid-β load",
+  "gpath" = "Global AD burden",
+  "tdp_st4" = "TDP-43 pathology",
+  "HIP_SCL_MID" = "Hippocampal sclerosis",
+  "CAA_4GP" = "Cerebral amyloid angiopathy",
+  "cvda_4gp2" = "Cerebral atherosclerosis",
+  "arteriol_scler" = "Arteriolosclerosis",
+  "apoe_count4" = "APOE ε4 allele count"
+)
+gaussian_groups_map = c(
+  "cogng_demog_slope" = "Cognition",
+  "cogng_path_slope" = "Cognition",
+  "tangsqrt_est_8reg" = "Pathology",
+  "amylsqrt_est_8reg" = "Pathology",
+  "gpath" = "Pathology",
+  "tdp_st4" = "Pathology",
+  "HIP_SCL_MID" = "Pathology",
+  "CAA_4GP" = "Vascular",
+  "cvda_4gp2" = "Vascular",
+  "arteriol_scler" = "Vascular",
+  "apoe_count4" = "Genetics"
+)
+# Substitute underscores with arrow to indicate direction of communication
+res_test$all_stats_df$predictor = gsub("_", " → ", res_test$all_stats_df$predictor)
+colnames(res_test$matrix_pvalue) = gsub("_", " → ", colnames(res_test$matrix_pvalue))
+colnames(res_test$matrix_effects) = gsub("_", " → ", colnames(res_test$matrix_effects))
+
+effects_raw <- res_test$matrix_effects
+effects_raw[is.na(effects_raw)] <- 0
+effects_raw <- effects_raw[names(gaussian_outcomes_map), ]
+res_test_ordered <- res_test
+
+# Statistics from the refit (Supplementary Table 16, Robustness/robustness.Rmd, refit chunks).
+# Heatmap stars = refit FDR (one BH family over all tests with >= 10 qualifying donors, i.e. >= 10 nuclei in both
+# states; other associations are not tested); forest = Firth OR with profile-likelihood CI (an unbounded upper
+# limit runs to the axis edge); purple = still P < 0.05 after adjusting for log(1 + nuclei) of both states.
+refit_file <- "../data/robustness_results/refit_discovery.tsv.gz"
+rf <- data.table::fread(refit_file) %>% mutate(predictor = gsub("_", " → ", predictor))
+fdr_m <- rf %>% filter(outcome %in% names(gaussian_outcomes_map)) %>% select(outcome, predictor, refit_fdr) %>%
+  tidyr::pivot_wider(names_from = predictor, values_from = refit_fdr) %>%
+  tibble::column_to_rownames("outcome") %>% as.matrix()
+fdr_m <- fdr_m[names(gaussian_outcomes_map), intersect(colnames(fdr_m), colnames(effects_raw)), drop = FALSE]
+fdr_m[is.na(fdr_m)] <- 1
+# Rows: every cell pair with an FDR < 0.05 association, binary outcomes included
+keep <- intersect(colnames(fdr_m), rf %>% filter(!is.na(refit_fdr), refit_fdr < 0.05) %>% pull(predictor))
+res_test_ordered$matrix_effects <- effects_raw[, keep, drop = FALSE]
+res_test_ordered$matrix_pvalue  <- fdr_m[, keep, drop = FALSE]
+# Forest plot statistics from the refit; pathological AD is NIA-Reagan (ad_reagan)
+res_test_ordered$all_stats_df <- rf %>% transmute(predictor, outcome, Coefficient = refit_coef, CI_low = refit_ci_low,
+                                                  CI_high = refit_ci_high, p = refit_p, fdr = refit_fdr)
+binomial_outcomes <- c("ad_dementia_status", "ad_reagan")
+pathological_label <- "Pathological AD (NIA-Reagan)"
+rob <- rf %>% filter(eligible, refit_fdr < 0.05, nucadj_p < 0.05)
+repl_gaussian <- rob %>% filter(outcome %in% names(gaussian_outcomes_map)) %>%
+  transmute(predictor, outcome_label = unname(gaussian_outcomes_map[outcome]))
+repl_binomial <- rob %>% filter(outcome %in% binomial_outcomes) %>% select(predictor, outcome)
+
+# Panel a, two pages: heatmap of the continuous outcomes (cell pairs clustered; stars = refit FDR; purple box = robust
+# to nuclei counts) and a forest plot of the binary outcomes in the same row order (* = robust).
+eff <- t(res_test_ordered$matrix_effects); colnames(eff) <- gaussian_outcomes_map[colnames(eff)]
+stars <- t(unclass(symnum(res_test_ordered$matrix_pvalue, corr = FALSE, na = FALSE,
+                          cutpoints = c(0, 0.001, 0.01, 0.05, 0.1, 1), symbols = c("***", "**", "*", "·", " "))))
+robust <- matrix(paste(rownames(eff)[row(eff)], colnames(eff)[col(eff)], sep = "|") %in%
+                   paste(repl_gaussian$predictor, repl_gaussian$outcome_label, sep = "|"), nrow(eff))
+row_clust <- hclust(dist(eff), method = "complete")
+row_order <- rownames(eff)[row_clust$order]
+ht <- Heatmap(eff, name = "Effects (scaled)", cluster_rows = row_clust, cluster_columns = FALSE, row_names_side = "left",
+              col = colorRamp2(c(-max(abs(eff)), 0, max(abs(eff))), c("#4575B4", "white", "#D73027")),
+              top_annotation = HeatmapAnnotation(Group = factor(gaussian_groups_map[names(gaussian_outcomes_map)],
+                                                                c("Vascular", "Pathology", "Cognition", "Genetics")),
+                                                 col = list(Group = outcome_group_cols)),
+              cell_fun = function(j, i, x, y, width, height, fill) {
+                grid.text(stars[i, j], x, y)
+                if (robust[i, j]) grid.rect(x, y, width, height, gp = gpar(col = "purple", fill = NA, lwd = 2.5))
+              })
+binomial_labels <- c("Clinical AD diagnosis", pathological_label)
+fp <- res_test_ordered$all_stats_df %>%
+  filter(outcome %in% binomial_outcomes, predictor %in% row_order, is.finite(Coefficient), Coefficient > 0, CI_low > 0, !is.na(CI_high)) %>%
+  mutate(outcome_label = factor(binomial_labels[match(outcome, binomial_outcomes)], binomial_labels),
+         robust = paste(predictor, outcome) %in% paste(repl_binomial$predictor, repl_binomial$outcome))
+p_forest <- ggplot(fp, aes(Coefficient, predictor, colour = outcome_label)) +
+  geom_vline(xintercept = 1, linetype = 2, colour = "grey50") +
+  geom_pointrange(aes(xmin = CI_low, xmax = CI_high)) +  # CIs past the axis run to its edge
+  geom_text(data = filter(fp, robust), label = "*", nudge_y = 0.35, size = 6, show.legend = FALSE) +
+  scale_y_discrete(limits = rev(row_order)) + scale_x_log10() + coord_cartesian(xlim = c(0.1, 100)) +
+  scale_colour_manual(values = c("#E31A1C", "#800074"), name = "Outcome") + facet_wrap(~outcome_label) +
+  labs(x = "Odds ratio, log scale (95% CI)", y = NULL) + theme_bw()
+cairo_pdf(file = out_file("fig5a.pdf"), width = 9, height = 10, onefile = TRUE)
+draw(ht, annotation_legend_list = list(Legend(labels = "heatmap cell", type = "lines", legend_gp = gpar(col = "purple", lwd = 2.5),
+                                              title = "Robust to nuclei counts\n(P < 0.05, adjusted for\nsender and receiver nuclei)")))
+print(p_forest)
+dev.off()
+
+# Panel b: L-R pairs with the largest AD/CT change on the links of the associations in a. The links are every
+# sender -> receiver pair with an FDR < 0.05 association in the refit (Supplementary Table 16), grouped by whether
+# Mic.12/Mic.13 send or receive. The 25 pairs with the largest change are drawn by fig5_lr (setup.R);
+# Supplementary Table 19 lists every pair.
+library(CellChat)
+load(paste0(work_dir, "cellchat_merged_AD_CT.RData")) # cellchat
+lip_5b <- c("Mic.12", "Mic.13")
+links_5b <- data.table::fread("../data/robustness_results/refit_discovery.tsv.gz") %>%
+  filter(eligible, refit_fdr < 0.05) %>% distinct(predictor) %>%
+  tidyr::separate(predictor, c("source", "target"), sep = "_") %>%
+  mutate(group = factor(case_when(source %in% lip_5b & target %in% lip_5b ~ "Mic.12/13\n→ Mic.12/13",
+                                  source %in% lip_5b ~ "Mic.12/13\n→ other", target %in% lip_5b ~ "Other\n→ Mic.12/13",
+                                  TRUE ~ "Other\n→ other"),
+                        c("Mic.12/13\n→ Mic.12/13", "Mic.12/13\n→ other", "Other\n→ Mic.12/13", "Other\n→ other")))
+senders_5b <- unique(links_5b$source)
+receivers_5b <- unique(links_5b$target)
+# netVisual_bubble takes senders x receivers; only the links of a are kept
+bubble_all <- netVisual_bubble(cellchat, sources.use = senders_5b, targets.use = receivers_5b,
+                               comparison = c(2, 1), remove.isolate = TRUE, return.data = TRUE)$communication %>%
+  mutate(across(c(source, target), as.character)) %>% semi_join(links_5b, by = c("source", "target"))
+# Change of an L-R pair = log2(AD / CT) of its communication probability summed over the links of the panel (a max
+# over single links would let almost every L-R pair in through one link seen in one group).
+# Only L-R pairs whose genes are all expressed by myeloid cells are ranked: each gene's highest mean over the myeloid
+# states of the cell2location reference (Green et al. 2024 states; ../Spatial/results/myeloid_gene_expression.csv)
+# must be >= 0.03, about the median gene. This removes pairs built from transcripts that microglia barely express
+# (most glutamate transporter x receptor-subunit variants, neuronal adhesion genes), which in microglial nuclei are
+# mostly ambient RNA. A pair found in one group only sums to 0 in the other, so both sums get a pseudocount: the first
+# quartile of the non-zero sums; a one-group pair then ranks high only if it is strong where it is found.
+lr_sum <- bubble_all %>%
+  filter(!is.na(prob.original)) %>%
+  filter(local({
+    ex <- read.csv("../Spatial/results/myeloid_gene_expression.csv")
+    ok <- function(s) { g <- unlist(strsplit(gsub("[()]", "", s), "\\s*[-+]\\s*")); g <- g[g %in% ex$gene]
+                        length(g) > 0 && all(ex$myeloid_max[match(g, ex$gene)] >= 0.03) }
+    vapply(interaction_name_2, ok, logical(1)) })) %>%
+  group_by(interaction_name, interaction_name_2) %>%
+  summarise(AD = sum(prob.original[dataset == "AD"]), CT = sum(prob.original[dataset == "CT"]), .groups = "drop")
+pseudo <- unname(quantile(c(lr_sum$AD, lr_sum$CT)[c(lr_sum$AD, lr_sum$CT) > 0], 0.25))
+lr_top <- lr_sum %>%
+  mutate(log2fc = log2((AD + pseudo) / (CT + pseudo))) %>%
+  slice_max(abs(log2fc), n = 25, with_ties = FALSE)
+p_lr <- fig5_lr(bubble_all, lr_top, pseudo, links_5b)
+pdf(out_file("fig5b.pdf"), width = 10, height = 6.2)
+print(p_lr)
+dev.off()
+
+# Every L-R pair on the links of the panel, significant or not, for Supplementary Table 19 (supp_table19 chunk)
+bubble_plot <- netVisual_bubble(cellchat, sources.use = senders_5b, targets.use = receivers_5b, comparison = c(2, 1), thresh = 1,
+                                remove.isolate = FALSE, return.data = TRUE)$communication %>%
+  mutate(across(c(source, target), as.character)) %>% semi_join(links_5b, by = c("source", "target"))
+save_tsv(bubble_plot %>% transmute(dataset = as.character(dataset), source, target, interaction_name, interaction_name_2, pathway_name,
+                                   prob = prob.original, pval), "fig5b_links_all.tsv")
+})
+```
+
+## Supplementary Table 19
+
+Changes of the L-R pairs of Figure 5b, and their links.
+
+```{r supp_table19, eval=FALSE}
+# Supplementary Table 19: every L-R pair inferred on the links of Figure 5b (the sender -> receiver pairs with an FDR < 0.05
+# association in Figure 5a; links_5b of the fig5 chunk), with its AD/CT change as computed for Figure 5b, and whether its genes are all expressed
+# by microglia (the restriction used to pick the 25 pairs of Figure 5b; ../Spatial/results/myeloid_gene_expression.csv).
+# Inputs: Supplementary Tables 9 and 10 (the significant AD and CT links, = the links the fig5 chunk ranks); also writes
+# supp_table19_fig5b_links.tsv (one row per link).
+# The links and the ranking repeat the code of the fig5 chunk.
+suppressPackageStartupMessages(library(dplyr))
+
+# Links of Figure 5b (FDR < 0.05 in the refit) and the top 25 L-R pairs
+links_5b <- data.table::fread("../data/robustness_results/refit_discovery.tsv.gz") %>%
+  filter(eligible, refit_fdr < 0.05) %>% distinct(predictor) %>%
+  tidyr::separate(predictor, c("source", "target"), sep = "_")
+
+bubble_all <- bind_rows(AD = read_table("supp_table09_cellchat_AD.tsv"), CT = read_table("supp_table10_cellchat_CT.tsv"), .id = "dataset") %>%
+  semi_join(links_5b, by = c("source", "target")) %>% mutate(prob.original = prob)
+
+ex <- read.csv("../Spatial/results/myeloid_gene_expression.csv")
+genes <- function(s) { g <- unlist(strsplit(gsub("[()]", "", s), "\\s*[-+]\\s*")); g[g %in% ex$gene] }
+lr_sum <- bubble_all %>%
+  filter(!is.na(prob.original)) %>%
+  filter(vapply(interaction_name_2, function(s) { g <- genes(s); length(g) > 0 && all(ex$myeloid_max[match(g, ex$gene)] >= 0.03) }, logical(1))) %>%
+  group_by(interaction_name, interaction_name_2) %>%
+  summarise(AD = sum(prob.original[dataset == "AD"]), CT = sum(prob.original[dataset == "CT"]), .groups = "drop")
+pseudo <- unname(quantile(c(lr_sum$AD, lr_sum$CT)[c(lr_sum$AD, lr_sum$CT) > 0], 0.25))
+lr_top <- lr_sum %>%
+  mutate(log2fc = log2((AD + pseudo) / (CT + pseudo))) %>%
+  slice_max(abs(log2fc), n = 25, with_ties = FALSE)
+tab <- bubble_all %>% group_by(interaction_name, interaction_name_2, pathway_name) %>%
+  summarise(AD = sum(prob.original[dataset == "AD"]), CT = sum(prob.original[dataset == "CT"]),
+            cell_pairs_AD = n_distinct(paste(source, target)[dataset == "AD"]), cell_pairs_CT = n_distinct(paste(source, target)[dataset == "CT"]), .groups = "drop") %>%
+  mutate(inferred_in = ifelse(AD > 0 & CT > 0, "both", ifelse(AD > 0, "AD only", "CT only")),
+         log2FC_AD_vs_CT = round(log2((AD + pseudo) / (CT + pseudo)), 3),
+         lowest_gene_myeloid_expression = sapply(interaction_name_2, function(s) { g <- genes(s); if (length(g)) round(min(ex$myeloid_max[match(g, ex$gene)]), 4) else NA }),
+         microglia_expressed = interaction_name %in% lr_sum$interaction_name,
+         in_Fig5b = interaction_name %in% lr_top$interaction_name) %>%
+  arrange(desc(microglia_expressed), desc(abs(log2FC_AD_vs_CT))) %>%
+  group_by(microglia_expressed) %>% mutate(rank_by_change = ifelse(microglia_expressed, row_number(), NA)) %>% ungroup() %>%
+  transmute(pair = interaction_name_2, pathway = pathway_name, inferred_in, prob_sum_AD = signif(AD, 4), prob_sum_CT = signif(CT, 4),
+            cell_pairs_AD, cell_pairs_CT, log2FC_AD_vs_CT, microglia_expressed, lowest_gene_myeloid_expression, rank_by_change, in_Fig5b)
+save_tsv(bubble_all %>% mutate(in_Fig5b = interaction_name %in% lr_top$interaction_name) %>%
+           transmute(dataset, source, target, pair = interaction_name_2, pathway = pathway_name, prob = signif(prob, 4),
+                     P_class = ifelse(pval <= 0.01, "P <= 0.01", "0.01 < P <= 0.05"), significant = TRUE, in_Fig5b),
+         "supp_table19_fig5b_links.tsv")
+save_tsv(tab, "supp_table19_fig5b_lr_changes.tsv")
+```
+
+```{r st19}
+createDT(head(data.table::fread("../output/tables/supp_table19_fig5b_lr_changes.tsv"), 1000), caption = "supp_table19_fig5b_lr_changes.tsv")
+createDT(head(data.table::fread("../output/tables/supp_table19_fig5b_links.tsv"), 1000), caption = "supp_table19_fig5b_links.tsv")
 ```
 
 # Session info

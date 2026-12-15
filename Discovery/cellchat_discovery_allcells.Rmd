@@ -1,13 +1,17 @@
 ---
-title: "Myeloid cell–cell communication analysis"
+title: "Myeloid cell-cell communication analysis"
 subtitle: "Cellchat pipeline"
 author:  |
- | Loren dos Santos 
- | Federal University of Parana 
- | Curitiba, PR, Brazil 
+ | Loren dos Santos
+ | Federal University of Parana
+ | Curitiba, PR, Brazil
  |
- | Katia Lopes 
- | Rush Alzheimer’s Disease Center
+ | Katia Lopes
+ | Rush Alzheimer's Disease Center
+ | Chicago, IL, USA
+ |
+ | Ricardo Vialle
+ | Rush Alzheimer's Disease Center
  | Chicago, IL, USA
 date: "`r Sys.Date()`"
 output: 
@@ -27,9 +31,22 @@ output:
 #This command clean all variables. BE CAREFULL!!! 
 rm(list = setdiff(ls(), lsf.str()))
 
-work_dir = "/pastel/Github_scripts/cell_comm_mic/discovery/"
-load("/pastel/projects/LR_Loren/scripts_450samples/check_qc_batch/mic_seurat_obj_437p_posQC.Rdata")
-load("/pastel/resources/20240409_snRNAseq_AMPAD/pheno4mic_sn.Rdata")
+work_dir = "../data/discovery_results/"
+load("../data/snrna_discovery/myeloid_seurat.Rdata")
+load("../data/phenotypes/snrna_phenotypes.Rdata")
+```
+
+```{js zoom-jquery, echo = FALSE}
+ $(document).ready(function() {
+    $('body').prepend('<div class=\"zoomDiv\"><img src=\"\" class=\"zoomImg\"></div>');
+    $('img:not(.zoomImg)').click(function() {
+      $('.zoomImg').attr('src', $(this).attr('src')).css({width: '100%'});
+      $('.zoomDiv').css({opacity: '1', width: 'auto', border: '1px solid white', borderRadius: '5px', position: 'fixed', top: '50%', left: '50%', marginRight: '-50%', transform: 'translate(-50%, -50%)', boxShadow: '0px 0px 50px #888888', zIndex: '50', overflow: 'auto', maxHeight: '100%'});
+    });
+    $('img.zoomImg').click(function() {
+      $('.zoomDiv').css({opacity: '0', width: '0%'});
+    });
+  });
 ```
 
 ```{r Helper Functions, echo = FALSE}
@@ -384,14 +401,14 @@ From the tutorial: "This analysis can be done for outgoing and incoming signalin
 
 ## Select k outgoing
 Infer the number of patterns
-```{r k}
+```{r k, eval=FALSE}
 selectK(cellchat_437p, pattern = "outgoing")
 ```
 
 Both cophenetic and silhouette values begin to drop suddenly when the number of outgoing patterns is 4.
 
 ### Heatmap 
-```{r hm_nmf, warning=F, fig.height=20, fig.width=10}
+```{r hm_nmf, warning=F, fig.height=20, fig.width=10, eval=FALSE}
 nPatterns = 4
 cellchat_437p <- identifyCommunicationPatterns(cellchat_437p, 
                                                pattern = "outgoing", 
@@ -403,6 +420,13 @@ cellchat_437p <- identifyCommunicationPatterns(cellchat_437p,
                                                height = 18,
                                                font.size = 8
                                                )
+```
+
+```{r hm_nmf_saved, fig.height=10, fig.width=7}
+# Outgoing patterns (k = 4) as saved in cellchat_437p.Rdata
+source("../setup.R")
+library(ComplexHeatmap)
+draw_pattern_heatmaps(cellchat_437p@netP$pattern$outgoing$pattern)
 ```
 
 ### River plot {.tabset .tabset-fade .tabset-pills}
@@ -513,7 +537,7 @@ netAnalysis_dot(cellchat_437p,
 
 ## Select k incoming
 Infer the number of patterns
-```{r k_i}
+```{r k_i, eval=FALSE}
 selectK(cellchat_437p, pattern = "incoming")
 ```
 
@@ -528,7 +552,7 @@ With k = 3 we see a pattern for monocytes, one for macrophages, Mic.5, Mic.11 an
 With k = 4, as defined by the cophenetic and silhouette metrics, we observe a more granular result that separates "true" microglial cells into two groups. We used k = 4 for downstream analysis. 
 
 #### nPatterns = 2 {.tabset .tabset-fade .tabset-pills}
-```{r nmf_i, warning=F, fig.height=15, fig.width=10}
+```{r nmf_i, warning=F, fig.height=15, fig.width=10, eval=FALSE}
 nPatterns = 2
 cellchat_437p <- identifyCommunicationPatterns(cellchat_437p, 
                                                pattern = "incoming", 
@@ -543,7 +567,7 @@ cellchat_437p <- identifyCommunicationPatterns(cellchat_437p,
 ```
 
 #### nPatterns = 3 {.tabset .tabset-fade .tabset-pills}
-```{r nmf_i_3, warning=F, fig.height=15, fig.width=10}
+```{r nmf_i_3, warning=F, fig.height=15, fig.width=10, eval=FALSE}
 nPatterns = 3
 cellchat_437p <- identifyCommunicationPatterns(cellchat_437p, 
                                                pattern = "incoming", 
@@ -558,7 +582,7 @@ cellchat_437p <- identifyCommunicationPatterns(cellchat_437p,
 ```
 
 #### nPatterns = 4 {.tabset .tabset-fade .tabset-pills}
-```{r nmf_i_4, warning=F, fig.height=15, fig.width=10}
+```{r nmf_i_4, warning=F, fig.height=15, fig.width=10, eval=FALSE}
 nPatterns = 4
 cellchat_437p <- identifyCommunicationPatterns(cellchat_437p, 
                                                pattern = "incoming", 
@@ -570,6 +594,11 @@ cellchat_437p <- identifyCommunicationPatterns(cellchat_437p,
                                                height = 18,
                                                font.size = 8
                                                )
+```
+
+```{r nmf_i_4_saved, fig.height=10, fig.width=7}
+# Incoming patterns (k = 4) as saved in cellchat_437p.Rdata
+draw_pattern_heatmaps(cellchat_437p@netP$pattern$incoming$pattern)
 ```
 
 ### River plot {.tabset .tabset-fade .tabset-pills}
@@ -694,7 +723,7 @@ netAnalysis_dot(cellchat_437p,
 Classification learning analysis of signaling networks.Cellchat is able to quantify the similarity between all significant signaling pathways and then group them based on their cellular communication network similarity. 
 
 ### Functional similarity
-```{r uwot, fig.width=10, fig.height=8, warning=FALSE}
+```{r uwot, fig.width=10, fig.height=8, warning=FALSE, eval=FALSE}
 cellchat_437p <- computeNetSimilarity(cellchat_437p, type = "functional")
 cellchat_437p <- netEmbedding(cellchat_437p, type = "functional", umap.method = "uwot")
 #> Manifold learning of the signaling networks for a single dataset
@@ -704,10 +733,507 @@ cellchat_437p <- netClustering(cellchat_437p, type = "functional")
 netVisual_embedding(cellchat_437p, type = "functional", label.size = 3.5)
 ```
 
+```{r uwot_saved, fig.width=10, fig.height=8, warning=FALSE}
+# Embedding and clusters as saved in cellchat_437p.Rdata
+netVisual_embedding(cellchat_437p, type = "functional", label.size = 3.5)
+```
+
 # Save object 
-```{r save_cellchat}
+```{r save_cellchat, eval=FALSE}
 # saveRDS(cellchat_437p, file = paste0(work_dir, "cellchat_437p.Rdata"))
 save(cellchat_437p, file = paste0(work_dir, "cellchat_437p.Rdata"))
+```
+
+# Figures and tables
+Figure 2, Supplementary Tables 4-8 and Supplementary Figures S1-S6. The eval=FALSE chunks build them from the full
+inputs and write to `output/tables/` and `output/figures/`; the report shows the saved tables.
+
+```{r fig_setup, include=FALSE}
+source("../setup.R")
+```
+## Supplementary Table 4
+
+CellChat links, all nuclei.
+
+```{r supp_table04, eval=FALSE}
+# Supplementary Table 4: cell communication results, all cells
+# Source: Discovery/cellchat_discovery_allcells.Rmd (df_net_allcells.txt)
+
+library(CellChat)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_437p.Rdata")) # written by the save_cellchat chunk
+df.net <- subsetCommunication(cellchat_437p)
+save_tsv(df.net, "supp_table04_cellchat_all_cells.tsv")
+```
+
+```{r st4}
+createDT(head(data.table::fread("../output/tables/supp_table04_cellchat_all_cells.tsv"), 1000), caption = "supp_table04_cellchat_all_cells.tsv")
+```
+
+## Supplementary Table 5
+
+Variable (over-expressed) L-R pairs.
+
+```{r supp_table05, eval=FALSE}
+# Supplementary Table 5: variable (over-expressed) L-R pairs
+# Source: Discovery/cellchat_discovery_allcells.Rmd
+
+library(CellChat)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_437p.Rdata")) # written by the save_cellchat chunk
+lrsig <- as.data.frame(cellchat_437p@LR$LRsig) # LRsig comes from identifyOverExpressedInteractions()
+save_tsv(lrsig, "supp_table05_variable_LR_pairs.tsv")
+```
+
+```{r st5}
+createDT(head(data.table::fread("../output/tables/supp_table05_variable_LR_pairs.tsv"), 1000), caption = "supp_table05_variable_LR_pairs.tsv")
+```
+
+## Supplementary Table 6
+
+Unique L-R pairs of the all-nuclei network.
+
+```{r supp_table06, eval=FALSE}
+# Supplementary Table 6: unique L-Rs of the all-cell network
+# Source: Discovery/cellchat_discovery_allcells.Rmd (LRs_437p_discovery.txt)
+
+library(CellChat)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_437p.Rdata")) # written by the save_cellchat chunk
+LRs_437p <- data.frame(LR = cellchat_437p@net$LRs)
+save_tsv(LRs_437p, "supp_table06_unique_LRs.tsv")
+```
+
+```{r st6}
+createDT(head(data.table::fread("../output/tables/supp_table06_unique_LRs.tsv"), 1000), caption = "supp_table06_unique_LRs.tsv")
+```
+
+## Supplementary Tables 7-8
+
+NMF outgoing (7) and incoming (8) patterns of all nuclei: contributions of each state and each pathway.
+
+```{r supp_table07, eval=FALSE}
+# Supplementary Table 7: NMF outgoing patterns, all cells
+# Source: NMF as in Discovery/cellchat_discovery_allcells.Rmd (identifyCommunicationPatterns, k = 4)
+
+# NMF contributions of each cell group and signaling pathway to each pattern (pattern labels and descriptions of the
+# published table were added by hand).
+library(CellChat)
+library(NMF)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_437p.Rdata"))
+obj <- identifyCommunicationPatterns(cellchat_437p, pattern = "outgoing", k = 4, slot.name = "netP", heatmap.show = FALSE)
+res <- obj@netP$pattern$outgoing$pattern
+save_tsv(res$cell, "supp_table07_nmf_outgoing_cells.tsv")
+save_tsv(res$signaling, "supp_table07_nmf_outgoing_signaling.tsv")
+```
+
+```{r supp_table08, eval=FALSE}
+# Supplementary Table 8: NMF incoming patterns, all cells
+# Source: NMF as in Discovery/cellchat_discovery_allcells.Rmd (identifyCommunicationPatterns, k = 4)
+
+# NMF contributions per pattern
+library(CellChat)
+library(NMF)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_437p.Rdata"))
+obj <- identifyCommunicationPatterns(cellchat_437p, pattern = "incoming", k = 4, slot.name = "netP", heatmap.show = FALSE)
+res <- obj@netP$pattern$incoming$pattern
+save_tsv(res$cell, "supp_table08_nmf_incoming_cells.tsv")
+save_tsv(res$signaling, "supp_table08_nmf_incoming_signaling.tsv")
+```
+
+```{r st7_8}
+createDT(head(data.table::fread("../output/tables/supp_table07_nmf_outgoing_cells.tsv"), 1000), caption = "supp_table07_nmf_outgoing_cells.tsv")
+createDT(head(data.table::fread("../output/tables/supp_table07_nmf_outgoing_signaling.tsv"), 1000), caption = "supp_table07_nmf_outgoing_signaling.tsv")
+createDT(head(data.table::fread("../output/tables/supp_table08_nmf_incoming_cells.tsv"), 1000), caption = "supp_table08_nmf_incoming_cells.tsv")
+createDT(head(data.table::fread("../output/tables/supp_table08_nmf_incoming_signaling.tsv"), 1000), caption = "supp_table08_nmf_incoming_signaling.tsv")
+```
+
+## Figure 2
+
+
+```{r fig2, eval=FALSE}
+# Figure 2: all brain myeloid cells. a) UMAP of the states; b) outgoing vs incoming interaction strength (ligand-receptor
+# level); c) NMF river plot, outgoing patterns left and incoming right (k = 4, cutoff 0.4).
+# Inputs: discovery Seurat object and the CellChat object of all nuclei (Discovery/cellchat_discovery_allcells.Rmd)
+# Output: fig2.pdf (one panel per page)
+
+library(CellChat)
+library(Seurat)
+library(ggalluvial)
+work_dir <- disc_dir
+
+# a) UMAP coloured by cell state
+load(seurat_rdata)
+Idents(seurat_obj_437p) <- factor(Idents(seurat_obj_437p), levels = state_levels)
+p1_dim <- DimPlot(seurat_obj_437p, reduction = "umap") + 
+  scale_color_manual(values = cellGroups_colorMap) +  # same state colours as the other panels and figures
+  ggtitle("Myeloid populations")
+# State names at the cluster medians (the short names and markers of Supplementary Table 2 were added by hand)
+um <- p1_dim[[1]]$data; names(um)[1:2] <- c("UMAP_1", "UMAP_2")
+lab <- aggregate(cbind(UMAP_1, UMAP_2) ~ ident, um, median)
+p1 <- ggplot(um, aes(UMAP_1, UMAP_2, colour = ident)) + geom_point(size = 0.1) +
+  geom_text(data = lab, aes(label = ident), colour = "black") +
+  scale_colour_manual(values = cellGroups_colorMap, guide = "none") + labs(title = "Myeloid populations") + theme_classic()
+
+# b) Outgoing vs incoming interaction strength, ligand-receptor level
+load(paste0(work_dir, "cellchat_437p.Rdata"))
+lr <- netAnalysis_signalingRole_scatter(cellchat_437p,
+                                        xlabel = "Outgoing interaction strength",
+                                        ylabel = "Incoming interaction strength",
+                                        slot.name = "net",
+                                        title = "Ligand-receptor level")
+
+# c) Outgoing and incoming NMF patterns (k = 4, cutoff 0.4): state and pathway order of each side
+pattern = "outgoing"
+pattern_colors_out = c(
+  "Pattern 1" = "#8DD3C7",
+  "Pattern 2" = "#FFFFB3",
+  "Pattern 3" = "#BEBADA",
+  "Pattern 4" = "#FB8072"
+)
+res_out = alluvial_wrapper(cellchat_437p, 
+                           pattern_name = "outgoing", 
+                           slot_name = "netP",
+                           pattern_color_map = pattern_colors_out,
+                           cellGroup_order = NULL,
+                           pattern_order = NULL,
+                           signal_order = NULL,
+                           cutoff_value = 0.4)
+
+pattern = "incoming"
+pattern_colors_in = c(
+  "Pattern 1" = "#80B1D3",
+  "Pattern 2" = "#FDB462",
+  "Pattern 3" = "#BC80BD",
+  "Pattern 4" = "#FCCDE5"
+)
+
+res_in = alluvial_wrapper(cellchat_437p, 
+                           pattern_name = "incoming", 
+                           slot_name = "netP",
+                           pattern_color_map = pattern_colors_in,
+                           cellGroup_order = res_out$cellGroup_order,
+                           pattern_order = NULL,
+                           signal_order = NULL,
+                           cutoff_value = 0.4)
+
+po <- cellchat_437p@netP$pattern$outgoing$pattern
+pi <- cellchat_437p@netP$pattern$incoming$pattern
+# One river plot, outgoing patterns left, incoming right, myeloid populations in the centre (river_mirrored in setup.R)
+pc <- river_mirrored(out = list(cell = po$cell, signaling = po$signaling, cols = pattern_colors_out, names = pattern_names$all$outgoing, sig_order = res_out$signal_order),
+                     inc = list(cell = pi$cell, signaling = pi$signaling, cols = pattern_colors_in, names = pattern_names$all$incoming, sig_order = res_in$signal_order),
+                     cell_order = res_out$cellGroup_order, title = "Inferred communication patterns of myeloid populations")
+
+# One panel per page (a, b, c)
+pdf(out_file("fig2.pdf"), width = 9.45, height = 7.8)
+print(p1); print(lr); print(pc)
+dev.off()
+```
+
+## Supplementary Figure S1
+
+The `supp_fig01` chunk reads Supplementary Tables 5-6, so it runs after the table chunks.
+
+```{r supp_fig01, eval=FALSE}
+# Supplementary Figure 1: CellChatDB ligand-receptor categories in the database, among the L-R pairs retained as
+# over-expressed in the myeloid populations (Supplementary Table 4) and among those of the final network (Supplementary
+# Table 5); categories as CellChat's showDatabaseCategory(). House style: 7 in wide, 7.7/6.2 pt text.
+# Inputs: CellChatDB.human, ../output/tables/supp_table05_variable_LR_pairs.tsv, supp_table06_unique_LRs.tsv
+# Output: supp_fig01.pdf
+
+for (p in c("CellChat", "ggplot2", "patchwork")) suppressPackageStartupMessages(library(p, character.only = TRUE))
+base <- 7.7; ax <- 6.2
+
+cols <- c("interaction_name", "annotation", "ligand", "receptor", "evidence")
+db <- CellChatDB.human$interaction[, cols]
+s4 <- read.delim("../output/tables/supp_table05_variable_LR_pairs.tsv")
+s5 <- read.delim("../output/tables/supp_table06_unique_LRs.tsv")
+db <- rbind(db, s4[!s4$interaction_name %in% db$interaction_name, cols])  # the analysis-time database had one more pair (TNFSF10-TNFRSF10A)
+
+genes <- CellChatDB.human$geneInfo$Symbol
+SETS <- c(sprintf("CellChatDB\n(%s L-R pairs)", format(nrow(db), big.mark = ",")),
+          sprintf("Retained, over-expressed\nin myeloid populations\n(%s)", format(nrow(s4), big.mark = ",")),
+          sprintf("Final network\n(%d)", nrow(s5)))
+sets <- list(db, s4[, cols], db[db$interaction_name %in% s5$LR, ])
+cat_of <- function(x) data.frame(
+  type = x$annotation,
+  comp = ifelse(x$ligand %in% genes & x$receptor %in% genes, "Single-gene ligand and receptor", "Multi-subunit ligand or receptor"),
+  evid = ifelse(grepl("KEGG", x$evidence), "KEGG", "Literature"))
+d <- do.call(rbind, Map(function(x, s) cbind(cat_of(x), set = s), sets, SETS))
+d$set <- factor(d$set, levels = SETS)
+
+PAL <- list(type = c("Secreted Signaling" = "#2a78d6", "ECM-Receptor" = "#e3a33b", "Cell-Cell Contact" = "#5fae84", "Non-protein Signaling" = "#a98bd0"),
+            comp = c("Multi-subunit ligand or receptor" = "#2a78d6", "Single-gene ligand and receptor" = "#cdd9e8"),
+            evid = c("KEGG" = "#2a78d6", "Literature" = "#cdd9e8"))
+TITLE <- c(type = "Interaction type", comp = "Ligand and receptor", evid = "Evidence")
+pie <- function(v, first) {
+  t <- as.data.frame(table(set = d$set, g = factor(d[[v]], levels = names(PAL[[v]]))))
+  t <- do.call(rbind, lapply(split(t, t$set), function(z) {
+    z$p <- z$Freq / sum(z$Freq); z$mid <- 1 - (cumsum(z$p) - z$p / 2); z }))  # slice centres (first level at the top, clockwise)
+  t <- t[t$Freq > 0, ]
+  t$lab <- sprintf("%s\n(%.0f%%)", format(t$Freq, big.mark = ","), 100 * t$p)
+  t$r <- ifelse(t$p < 0.06, 1.68, 1.08)  # small slices labelled outside
+  ggplot(t, aes(x = 1, y = p, fill = g)) +
+    geom_col(width = 1, colour = "white", linewidth = 0.3) +
+    geom_text(aes(x = r, y = mid, label = lab), size = ax / .pt, lineheight = 0.9) +
+    coord_polar(theta = "y", direction = -1, clip = "off") + scale_x_continuous(limits = c(0.5, 1.5), oob = scales::oob_keep) +
+    facet_grid(set ~ ., switch = "y") +
+    scale_fill_manual(values = PAL[[v]], name = NULL) +
+    guides(fill = guide_legend(ncol = 1)) +
+    labs(title = TITLE[[v]]) +
+    theme_void(base_size = base) +
+    theme(plot.title = element_text(size = base, hjust = 0.5, margin = margin(b = 3)),
+          strip.text.y.left = if (first) element_text(size = base, angle = 0, hjust = 1, lineheight = 0.95) else element_blank(),
+          legend.position = "bottom", legend.text = element_text(size = ax), legend.key.size = unit(7, "pt"),
+          panel.spacing = unit(4, "pt"))
+}
+
+fig <- pie("type", TRUE) | pie("comp", FALSE) | pie("evid", FALSE)
+cairo_pdf(out_file("supp_fig01.pdf"), width = 7, height = 4.7)
+print(fig)
+invisible(dev.off())
+```
+
+## Supplementary Figure S2
+
+```{r supp_fig02, eval=FALSE}
+# Supplementary Figure S2: signaling sent by each cell group (circle plots, two pages of 3 x 3 circles).
+# Input: the CellChat object of all discovery nuclei (Discovery/cellchat_discovery_allcells.Rmd)
+# Output: supp_fig02.pdf
+
+library(CellChat)
+library(ComplexHeatmap)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_437p.Rdata")) # written by Discovery/cellchat_discovery_allcells.Rmd
+groupSize <- as.numeric(table(cellchat_437p@idents)) # number of cells by state
+names(groupSize) <- levels(cellchat_437p@idents)
+
+pdf(out_file("supp_fig02.pdf"), width = 7.5, height = 8)
+mat <- cellchat_437p@net$weight
+o <- natural_order(rownames(mat)); mat <- mat[o, o]; groupSize <- groupSize[o]  # natural state order, house colours by name
+par(mfrow = c(3,3), xpd=TRUE)
+par(cex = 0.66, mar = c(1, 0.5, 2, 2)) # 8 pt labels; small margins give larger circles
+for (i in 1:nrow(mat)) {
+  mat2 <- matrix(0, nrow = nrow(mat), ncol = ncol(mat), dimnames = dimnames(mat))
+  mat2[i, ] <- mat[i, ]
+  netVisual_circle(mat2, vertex.weight = groupSize, weight.scale = T, edge.weight.max = max(mat), color.use = cellGroups_colorMap[o], title.name = rownames(mat)[i])
+}
+dev.off()
+```
+
+## Supplementary Figure S3
+
+```{r supp_fig03a, eval=FALSE}
+# Supplementary Figure S3 panel: heatmap of the number of interactions
+# Input: the CellChat object of all discovery nuclei (Discovery/cellchat_discovery_allcells.Rmd)
+# Output: supp_fig03a.pdf (one panel of Supplementary Figure S3)
+
+library(CellChat)
+library(ComplexHeatmap)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_437p.Rdata")) # written by Discovery/cellchat_discovery_allcells.Rmd
+
+pdf(out_file("supp_fig03a.pdf"), width = 7, height = 5)
+print(order_states(netVisual_heatmap(cellchat_437p, 
+                  measure = "count",
+                  cluster.rows = F,  # states in natural order, not clustered
+                  cluster.cols = F,
+                  slot.name = "net")))
+dev.off()
+```
+
+```{r supp_fig03b, eval=FALSE}
+# Supplementary Figure S3 panel: heatmap of interaction strength
+# Input: the CellChat object of all discovery nuclei (Discovery/cellchat_discovery_allcells.Rmd)
+# Output: supp_fig03b.pdf (one panel of Supplementary Figure S3)
+
+library(CellChat)
+library(ComplexHeatmap)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_437p.Rdata")) # written by Discovery/cellchat_discovery_allcells.Rmd
+
+pdf(out_file("supp_fig03b.pdf"), width = 7, height = 5)
+print(order_states(netVisual_heatmap(cellchat_437p, 
+                  measure = "weight",
+                  cluster.rows = F,  # states in natural order, not clustered
+                  cluster.cols = F,
+                  slot.name = "net")))
+dev.off()
+```
+
+```{r supp_fig03c, eval=FALSE}
+# Supplementary Figure S3 panel: incoming vs outgoing signaling strength per state at the pathway level (the
+# ligand-receptor level is Figure 2b; its data are saved too).
+# Input: the CellChat object of all discovery nuclei (Discovery/cellchat_discovery_allcells.Rmd)
+# Output: supp_fig03c.pdf
+
+library(CellChat)
+library(ComplexHeatmap)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_437p.Rdata")) # written by Discovery/cellchat_discovery_allcells.Rmd
+
+p <- netAnalysis_signalingRole_scatter(cellchat_437p,
+                                       xlabel = "Outgoing interaction strength",
+                                       ylabel = "Incoming interaction strength",
+                                       slot.name = "netP",
+                                       title = "Pathway level") 
+
+lr <- netAnalysis_signalingRole_scatter(cellchat_437p,
+                                        xlabel = "Outgoing interaction strength",
+                                        ylabel = "Incoming interaction strength",
+                                        slot.name = "net",
+                                        title = "Ligand-receptor level")
+
+pdf(out_file("supp_fig03c.pdf"), width = 6, height = 5)
+print(p)
+dev.off()
+```
+
+## Supplementary Figure S4
+
+```{r supp_fig04, eval=FALSE}
+# Supplementary Figure S4: outgoing and incoming signaling strength per pathway and state.
+# Writes the bar values of the two heatmaps to supp_fig04_bars.csv (columns as in role_bars() of setup.R); no PDF.
+# Input: the CellChat object of all discovery nuclei (Discovery/cellchat_discovery_allcells.Rmd)
+
+library(CellChat)
+library(ComplexHeatmap)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_437p.Rdata")) # written by Discovery/cellchat_discovery_allcells.Rmd
+
+ht1 <- netAnalysis_signalingRole_heatmap(cellchat_437p, 
+                                         pattern = "outgoing", 
+                                         font.size = 6, 
+                                         slot.name = "netP", 
+                                         cluster.rows = F,
+                                         cluster.cols = F,
+                                         height = 15) 
+
+ht2 <- netAnalysis_signalingRole_heatmap(cellchat_437p, 
+                                         pattern = "incoming", 
+                                         font.size = 6, 
+                                         slot.name = "netP",
+                                         cluster.rows = F,
+                                         cluster.cols = F,
+                                         height = 15) 
+
+ht1 <- order_states(ht1, rows = FALSE); ht2 <- order_states(ht2, rows = FALSE)  # states in natural order
+f <- out_file(file.path("data", "supp_fig04_bars.csv"))
+write.csv(rbind(role_bars(ht1, 0), role_bars(ht2, 1)), f, row.names = FALSE)
+```
+
+## Supplementary Figure S5
+
+```{r supp_fig05a, eval=FALSE}
+# Supplementary Figure S5 panel: choice of the number of outgoing NMF patterns (selectK, ranks 2-10)
+# Input: the CellChat object of all discovery nuclei (Discovery/cellchat_discovery_allcells.Rmd)
+# Output: supp_fig05a.pdf
+
+library(CellChat)
+library(ComplexHeatmap)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_437p.Rdata")) # written by Discovery/cellchat_discovery_allcells.Rmd
+library(NMF)
+
+pdf(out_file("supp_fig05a.pdf"), width = 8, height = 4)
+p <- selectK(cellchat_437p, pattern = "outgoing")
+# Numeric x axis, so each point sits at its k (with k as a factor some CellChat/ggplot2 versions shift it by one tick)
+p$data$k <- as.numeric(as.character(p$data$k))
+print(p + scale_x_continuous(breaks = 2:10, limits = c(2, 10)))
+dev.off()
+```
+
+```{r supp_fig05b, eval=FALSE}
+# Supplementary Figure S5 panel: outgoing NMF communication patterns (k = 4), cell groups and pathways per pattern
+# Input: the CellChat object of all discovery nuclei (Discovery/cellchat_discovery_allcells.Rmd)
+# Output: supp_fig05b.pdf
+
+library(CellChat)
+library(ComplexHeatmap)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_437p.Rdata")) # written by Discovery/cellchat_discovery_allcells.Rmd
+library(NMF)
+
+pdf(out_file("supp_fig05b.pdf"), width = 7, height = 9.5)  # page-sized, so labels print at full size
+nPatterns = 4
+cellchat_437p <- identifyCommunicationPatterns(cellchat_437p, 
+                                               pattern = "outgoing", 
+                                               k = nPatterns,
+                                               slot.name = "netP",
+                                               heatmap.show = F,  # drawn below with the cell groups in natural order
+                                               color.heatmap = "Spectral",
+                                               width = 3,
+                                               height = 20, # room for 74 pathway rows at 8 pt
+                                               font.size = 8
+                                               )
+draw_pattern_heatmaps(cellchat_437p@netP$pattern$outgoing$pattern)
+dev.off()
+```
+
+```{r supp_fig05c, eval=FALSE}
+# Supplementary Figure S5 panel: choice of the number of incoming NMF patterns (selectK, ranks 2-10)
+# Input: the CellChat object of all discovery nuclei (Discovery/cellchat_discovery_allcells.Rmd)
+# Output: supp_fig05c.pdf
+
+library(CellChat)
+library(ComplexHeatmap)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_437p.Rdata")) # written by Discovery/cellchat_discovery_allcells.Rmd
+library(NMF)
+
+pdf(out_file("supp_fig05c.pdf"), width = 8, height = 4)
+p <- selectK(cellchat_437p, pattern = "incoming")
+# Numeric x axis, so each point sits at its k (with k as a factor some CellChat/ggplot2 versions shift it by one tick)
+p$data$k <- as.numeric(as.character(p$data$k))
+print(p + scale_x_continuous(breaks = 2:10, limits = c(2, 10)))
+dev.off()
+```
+
+```{r supp_fig05d, eval=FALSE}
+# Supplementary Figure S5 panel: incoming NMF communication patterns (k = 4), cell groups and pathways per pattern
+# Input: the CellChat object of all discovery nuclei (Discovery/cellchat_discovery_allcells.Rmd)
+# Output: supp_fig05d.pdf
+
+library(CellChat)
+library(ComplexHeatmap)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_437p.Rdata")) # written by Discovery/cellchat_discovery_allcells.Rmd
+library(NMF)
+
+pdf(out_file("supp_fig05d.pdf"), width = 7, height = 9.5)  # page-sized, so labels print at full size
+nPatterns = 4
+cellchat_437p <- identifyCommunicationPatterns(cellchat_437p, 
+                                               pattern = "incoming", 
+                                               k = nPatterns,
+                                               slot.name = "netP",
+                                               heatmap.show = F,  # drawn below with the cell groups in natural order
+                                               color.heatmap = "Spectral",
+                                               width = 3,
+                                               height = 20, # room for 74 pathway rows at 8 pt
+                                               font.size = 8
+                                               )
+draw_pattern_heatmaps(cellchat_437p@netP$pattern$incoming$pattern)
+dev.off()
+```
+
+## Supplementary Figure S6
+
+```{r supp_fig06, eval=FALSE}
+# Supplementary Figure S6: signaling pathways grouped by functional similarity (embedding saved in the CellChat object)
+# Input: the CellChat object of all discovery nuclei (Discovery/cellchat_discovery_allcells.Rmd)
+# Output: supp_fig06.pdf
+
+library(CellChat)
+library(ComplexHeatmap)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_437p.Rdata")) # written by Discovery/cellchat_discovery_allcells.Rmd
+
+pdf(out_file("supp_fig06.pdf"), width = 10, height = 8)
+# font.size 12 keeps the legend readable once the 10-in page is scaled down
+print(p <- netVisual_embedding(cellchat_437p, type = "functional", label.size = 3.5, font.size = 12))
+dev.off()
 ```
 
 # Session info

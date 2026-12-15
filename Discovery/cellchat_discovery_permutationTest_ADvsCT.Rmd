@@ -1,0 +1,1156 @@
+---
+title: "Myeloid cell-cell communication analysis"
+subtitle: "Cellchat pipeline"
+author:  |
+ | Loren dos Santos
+ | Federal University of Parana
+ | Curitiba, PR, Brazil
+ |
+ | Katia Lopes
+ | Rush Alzheimer's Disease Center
+ | Chicago, IL, USA
+ |
+ | Ricardo Vialle
+ | Rush Alzheimer's Disease Center
+ | Chicago, IL, USA
+date: "`r Sys.Date()`"
+output: 
+ rmarkdown::html_document:
+   theme: united
+   highlight: tango
+   code_folding: hide
+   toc: true
+   toc_float: true
+   df_print: paged
+   smooth_scroll: true
+   number_sections: false
+   self_contained: true  
+---
+
+```{r clean.variables, echo=FALSE}
+#This command clean all variables. BE CAREFULL!!! 
+rm(list = setdiff(ls(), lsf.str()))
+
+work_dir = "../data/discovery_results/"
+load("../data/snrna_discovery/myeloid_seurat.Rdata")
+load("../data/phenotypes/snrna_phenotypes.Rdata")
+```
+
+```{js zoom-jquery, echo = FALSE}
+ $(document).ready(function() {
+    $('body').prepend('<div class=\"zoomDiv\"><img src=\"\" class=\"zoomImg\"></div>');
+    $('img:not(.zoomImg)').click(function() {
+      $('.zoomImg').attr('src', $(this).attr('src')).css({width: '100%'});
+      $('.zoomDiv').css({opacity: '1', width: 'auto', border: '1px solid white', borderRadius: '5px', position: 'fixed', top: '50%', left: '50%', marginRight: '-50%', transform: 'translate(-50%, -50%)', boxShadow: '0px 0px 50px #888888', zIndex: '50', overflow: 'auto', maxHeight: '100%'});
+    });
+    $('img.zoomImg').click(function() {
+      $('.zoomDiv').css({opacity: '0', width: '0%'});
+    });
+  });
+```
+
+```{r Helper Functions, echo = FALSE}
+createDT <- function(DF, caption="", scrollY=500){
+  data <- DT::datatable(DF, caption=caption,
+    extensions =  'Buttons',
+    options = list( dom = 'Bfrtip', 
+                    buttons = c('copy', 'csv', 'excel', 'pdf', 'print'), 
+                    scrollY = scrollY, scrollX=T, scrollCollapse = T, paging = F,  
+                      columnDefs = list(list(className = 'dt-center', targets = "_all"))
+    )
+  ) 
+   return(data)
+}
+```
+
+```{r load.packages, echo=FALSE, message=FALSE, results='hide', warning=FALSE}
+library(CellChat)
+library(patchwork)
+library(Seurat)
+library(pheatmap)
+library(NMF)
+library(ggalluvial)
+
+options(stringsAsFactors = FALSE)
+```
+
+# Part I: Data input
+CellChat requires two user inputs: one is the gene expression data of cells, and the other is the user assigned cell labels.
+
+Cells from participants with AD/CT using the discovery dataset. 
+
+```{r input_data, fig.height=6, fig.width=16}
+# Phenotype table 
+correct_barcode <- colnames(seurat_obj_437p[['SCT']])
+rownames(seurat_obj_437p@meta.data) <- correct_barcode
+
+# dim(pheno)
+pheno_filt <- pheno[, c("projid", "age_bl", "age_death", "msex", "apoe_genotype", "apoe_any4", "cogdx", "cogdx_3grp",
+                        "cogdx_3gp", "cogng_demog_slope", "cogng_path_slope", "tangles_sqrt", "amyloid_sqrt", "gpath", 
+                        "tdp_cs_6reg", "ad_dementia_status", "cog_impairment_status", "ad_reagan")]
+
+projids_seurat <- unique(seurat_obj_437p@meta.data$projid)
+
+# Filter from the pheno_filt table
+pheno_437 <- pheno_filt %>% filter(projid %in% projids_seurat)
+
+# Merge metadata with the Seurat object
+seurat_obj_437p@meta.data$projid <- as.character(seurat_obj_437p@meta.data$projid)
+pheno_437$projid <- as.character(pheno_437$projid)
+seurat_obj_437p@meta.data <- seurat_obj_437p@meta.data %>% left_join(pheno_437, by = "projid")
+rownames(seurat_obj_437p@meta.data) <- correct_barcode # Reassign the correct names after join
+
+# table(pheno_437$ad_reagan)
+# FALSE  TRUE 
+#   163   274 
+cat("Number of participants with AD: ", sum( pheno_437$ad_reagan ), "\n")
+cat("Number of participants without AD: ", sum( !pheno_437$ad_reagan ), "\n")
+
+# table(seurat_obj_437p@meta.data$ad_reagan)
+# FALSE  TRUE 
+# 30126 53938 
+cat("Number of cells from participants with AD: ", sum( seurat_obj_437p@meta.data$ad_reagan ), "\n")
+cat("Number of cells from participants without AD: ", sum( !seurat_obj_437p@meta.data$ad_reagan ), "\n")
+```
+
+Our results from before show more interaction and higher strength in AD vs CT.
+
+However there are more cells/donors in AD than CTs.
+
+The question here is to see if the total number of interactions and the strength are affected by the number of cells/donors. 
+
+#Part II: Diagnostic plots to see the distribution of cells per state and per group (AD vs CT).
+
+```{r}
+STATE_COL <- "state"
+GROUP_COL <- "ad_reagan"
+DONOR_COL <- "projid"
+
+## metadata table used for all sampling
+md_all <- seurat_obj_437p@meta.data[, c(DONOR_COL, GROUP_COL, STATE_COL)]
+colnames(md_all) <- c(".donor", ".grp", ".state")
+md_all$.barcode <- rownames(seurat_obj_437p@meta.data)
+md_all$.grp   <- factor(ifelse(as.logical(md_all$.grp), "AD", "CT"), levels = c("CT", "AD"))
+md_all$.state <- droplevels(factor(md_all$.state))
+md_all$.donor <- as.character(md_all$.donor)
+md_all <- md_all[!is.na(md_all$.grp) & !is.na(md_all$.state), ]
+
+cat("cells per group:\n"); print(table(md_all$.grp))
+cat("donors per group:\n"); print(table(unique(md_all[, c(".donor", ".grp")])$.grp))
+cat("\ncell-state composition per group (%):\n")
+print(round(100 * prop.table(table(md_all$.grp, md_all$.state), 1), 2))
+```
+
+Show AD/non-AD proportions for each cluster as well as cell counts.
+
+If some clusters are almost 100% in AD can they be compared in AD vs non-AD? Such a plot might help "see" where the evidence is more reliable.
+
+```{r}
+library(dplyr); library(ggplot2); library(scales)
+
+## summary per cluster 
+comp_tab <- md_all %>%
+  group_by(.state) %>%
+  summarise(
+    n_total   = n(),
+    n_AD      = sum(.grp == "AD"),
+    n_CT      = sum(.grp == "CT"),
+    pct_AD    = n_AD / n_total,
+    pct_CT    = n_CT / n_total,
+    n_min     = pmin(n_AD, n_CT),                    # effective N for comparison
+    log2_ratio = log2((n_AD + 0.5) / (n_CT + 0.5)),  # pseudocount
+    .groups   = "drop"
+  ) %>%
+  arrange(desc(pct_AD))
+
+print(comp_tab, n = Inf)
+```
+
+```{r fig.height=3, fig.width=8}
+pct_cells_from_AD = max(table(md_all$.grp))/sum(table(md_all$.grp))
+
+## AD proportion
+p1 <- ggplot(comp_tab,
+             aes(x = pct_AD, y = reorder(.state, pct_AD))) +
+  geom_col(width = 0.7, fill = "#1D9E75") +
+  # geom_vline(xintercept = 0.5, linetype = "dashed", colour = "grey30", linewidth = 0.4) +
+  geom_vline(xintercept = pct_cells_from_AD, linetype = "dashed", colour = "grey30", linewidth = 0.4) +
+  # geom_text(aes(label = sprintf("AD=%d  CT=%d", n_AD, n_CT)),
+  #           x = 0.02, hjust = 0, size = 2.8,
+  #           colour = "white", fontface = "plain") +
+  scale_x_continuous(labels = percent_format(accuracy = 1), expand = c(0, 0.01)) +
+  labs(x = "% cells from AD donors", y = NULL,
+       title = "AD fraction per subpopulations") +
+  theme_bw(base_size = 11) +
+  theme(legend.position = "bottom",
+        panel.grid.major.y = element_blank(),
+        plot.title = element_text(face = "plain", size = 11))
+
+## absolute counts, log scale so rare clusters are visible
+count_long <- comp_tab %>%
+  select(.state, n_AD, n_CT) %>%
+  tidyr::pivot_longer(c(n_AD, n_CT), names_to = "group", values_to = "n") %>%
+  mutate(group = ifelse(group == "n_AD", "AD", "CT"))
+
+p2 <- ggplot(count_long,
+             aes(x = n, y = reorder(.state, comp_tab$pct_AD[match(.state, comp_tab$.state)]),
+                 colour = group, shape = group)) +
+  geom_line(aes(group = .state), colour = "grey70", linewidth = 0.5) +
+  geom_point(size = 3) +
+  scale_x_log10(labels = label_comma()) +
+  scale_colour_manual(values = c("AD" = "#D85A30", "CT" = "#378ADD"), name = NULL) +
+  scale_shape_manual(values  = c("AD" = 16, "CT" = 17), name = NULL) +
+  labs(x = "Cell count (log scale)", y = NULL,
+       title = "AD vs CT cell counts per subpopulations") +
+  theme_bw(base_size = 11) +
+  theme(legend.position = "right",
+        axis.text.y = element_blank(),
+        axis.ticks.y = element_blank(),
+        panel.grid.major.y = element_blank(),
+        plot.title = element_text(face = "plain", size = 11))
+
+library(patchwork)
+(p = p1 + p2 + plot_layout(widths = c(1, 1)))
+```
+
+```{r fig.height=5, fig.width=8, eval=F}
+md_all2plot = md_all %>%
+  bind_rows(
+    data.frame(
+      .donor = "All",
+      .grp   = md_all$.grp,
+      .state = "All",
+      .barcode = md_all$.barcode
+    )
+  )
+md_all2plot$facet_by = ifelse(md_all2plot$.state == "All", "All", "By subpopulations")
+md_all2plot$facet_by <- factor(md_all2plot$facet_by, levels = rev(c("All", "By subpopulations")))
+md_all2plot$.grp <- factor(md_all2plot$.grp, levels = rev(c("CT", "AD")))
+count_by_state = md_all2plot %>%
+  filter(.state != "All") %>%
+  group_by(.grp,.state) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  group_by(.state) %>%
+  reframe(.grp = .grp, n = n, total_n = sum(n), perc = n / total_n) %>%
+  filter(.grp == "AD")
+state_levels = setNames(count_by_state$perc, count_by_state$.state)
+state_levels = state_levels[order(state_levels, decreasing = F)]
+md_all2plot$.state <- factor(md_all2plot$.state,
+                             levels = c(names(state_levels), "All"))
+
+p1 <- ggplot(md_all2plot, aes(x = .state, fill = .grp)) +
+  geom_bar(stat = "count", position = "fill") +
+  scale_fill_manual(values = c("CT" = "#378ADD", "AD" = "#D85A30")) +
+  labs(x = "", y = "Fraction of cells", fill = "Group") +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5)) +
+  facet_grid(~facet_by, scales = "free", space = "free") 
+  
+
+p2 <- ggplot(md_all2plot, aes(x = .state, fill = .grp)) +
+  geom_bar(stat = "count") +
+  scale_fill_manual(values = c("CT" = "#378ADD", "AD" = "#D85A30")) +
+  labs(x = "", y = "Number of cells (log10)", fill = "Group") +
+  scale_y_log10(labels = label_comma()) +
+  theme_bw() +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5)) +
+  facet_grid(.~facet_by, scales = "free", space = "free")  
+  
+
+p1 / p2
+```
+
+#Part III: Permute cells to match number of cells between AD/CT to see if results hold.
+
+Set a number of permutations keeping fraction of cell states preserved across permutations.
+
+```{r perm_input, eval=FALSE}
+OUTDIR <- paste0(work_dir, "cellchat_perm"); dir.create(OUTDIR, showWarnings = FALSE); dir.create(paste0(OUTDIR,"logs"), showWarnings = FALSE)
+save( seurat_obj_437p, md_all, file = file.path(OUTDIR, "input.RData"))
+```
+
+```{r perm_dir}
+# Folder of the saved permutation runs
+OUTDIR <- paste0(work_dir, "cellchat_perm")
+```
+
+cellchat_perm_runs
+
+```{bash eval=F}
+# Usage: Rscript cellchat_perm_run.R <seed> <n_donors> <donor_match> <cell_match> <workers> <outdir>
+for seed in $(seq 42 141); do
+  out=../data/discovery_results/cellchat_perm/cellchat_perm_runs/perm_seed$(printf "%04d" $seed).RData
+  if [ -f "$out" ]; then
+    echo "Skipping seed $seed (already exists: $out)"
+    continue
+  fi
+  echo "Running permutation with seed $seed"
+  Rscript ../Discovery/cellchat_perm_run.R \
+    $seed 100 TRUE FALSE 8 \
+    ../data/discovery_results/cellchat_perm/cellchat_perm_runs \
+    > logs/perm_${seed}.log 2>&1
+done
+```
+
+cellchat_perm_match_cells_runs
+
+```{bash eval=F}
+# Usage: Rscript cellchat_perm_run.R <seed> <n_donors> <donor_match> <cell_match> <workers> <outdir>
+for seed in $(seq 42 1041); do
+  out=../data/discovery_results/cellchat_perm/cellchat_perm_match_cells_runs/perm_seed$(printf "%04d" $seed).RData
+  if [ -f "$out" ]; then
+    echo "Skipping seed $seed (already exists: $out)"
+    continue
+  fi
+  echo "Running permutation with seed $seed"
+  Rscript ../Discovery/cellchat_perm_run.R \
+  $seed 100 TRUE TRUE 12 \
+  ../data/discovery_results/cellchat_perm/cellchat_perm_match_cells_runs > logs/match_perm_${seed}.log 2>&1 
+done
+```
+
+null_runs
+
+```{bash eval=F}
+# group-level shuffle (primary null, recommended)
+seed=42
+Rscript ../Discovery/cellchat_perm_null.R \
+  $seed 1000 FALSE FALSE 1 \
+  ../data/discovery_results/cellchat_perm/null_runs \
+  group
+
+# loop over seeds
+for seed in $(seq 42 141); do
+  out=../data/discovery_results/cellchat_perm/null_runs/perm_seed$(printf "%04d" $seed).RData
+  if [ -f "$out" ]; then
+    echo "Skipping seed $seed (already exists: $out)"
+    continue
+  fi
+  echo "Running null permutation with seed $seed"
+  Rscript ../Discovery/cellchat_perm_null.R \
+    $seed 1000 FALSE FALSE 1 \
+    ../data/discovery_results/cellchat_perm/null_runs \
+    group \
+    > logs/null_${seed}.log 2>&1
+done
+
+# loop over seeds
+for seed in $(seq 142 241); do
+  out=../data/discovery_results/cellchat_perm/null_runs/perm_seed$(printf "%04d" $seed).RData
+  if [ -f "$out" ]; then
+    echo "Skipping seed $seed (already exists: $out)"
+    continue
+  fi
+  echo "Running null permutation with seed $seed"
+  Rscript ../Discovery/cellchat_perm_null.R \
+    $seed 1000 FALSE FALSE 1 \
+    ../data/discovery_results/cellchat_perm/null_runs \
+    group \
+    > logs/null_${seed}.log 2>&1
+done
+
+# loop over seeds
+for seed in $(seq 242 341); do
+  out=../data/discovery_results/cellchat_perm/null_runs/perm_seed$(printf "%04d" $seed).RData
+  if [ -f "$out" ]; then
+    echo "Skipping seed $seed (already exists: $out)"
+    continue
+  fi
+  echo "Running null permutation with seed $seed"
+  Rscript ../Discovery/cellchat_perm_null.R \
+    $seed 1000 FALSE FALSE 1 \
+    ../data/discovery_results/cellchat_perm/null_runs \
+    group \
+    > logs/null_${seed}.log 2>&1
+done
+
+```
+
+## NULL-runs
+
+```{r}
+# files <- list.files(paste0(OUTDIR,"/null_runs"), pattern = "*_seed.*\\.RData", full.names = TRUE)
+# library(parallel)
+# summary_all <- mclapply(files, function(f) {
+#   e <- new.env()
+#   load(f, envir = e)
+#   saveRDS(e$summary_df, gsub("\\.RData$", "summary.rds", f))
+#   e$summary_df
+# }, mc.cores = 2) |> bind_rows()
+
+files <- list.files(paste0(OUTDIR,"/null_runs"), pattern = "*summary*\\.rds", full.names = TRUE)
+summary_all <- lapply(files, function(f) { readRDS(f) }) |> bind_rows()
+
+# head(summary_all)
+
+library(tidyverse)
+## paired per-permutation contrast
+paired <- summary_all %>%
+  select(seed, group, n_interactions, total_strength) %>%
+  pivot_wider(names_from = group, values_from = c(n_interactions, total_strength)) %>%
+  mutate(d_count  = n_interactions_AD - n_interactions_CT,
+         d_weight = total_strength_AD - total_strength_CT,
+         lfc_count  = log2(n_interactions_AD / n_interactions_CT),
+         lfc_weight = log2(total_strength_AD / total_strength_CT))
+
+head(paired)
+
+summary_all %>% group_by(group) %>%
+  summarise(across(c(n_cells, n_states, n_interactions, total_strength),
+                   list(mean = mean, sd = sd), .names = "{.col}_{.fn}")) %>% print()
+
+cat(sprintf("\nAD > CT in %d/%d permutations (interactions), %d/%d (strength)\n",
+            sum(paired$d_count > 0), nrow(paired),
+            sum(paired$d_weight > 0), nrow(paired)))
+cat(sprintf("median Δinteractions = %.1f  [%.1f, %.1f]\n",
+            median(paired$d_count), quantile(paired$d_count, .025), quantile(paired$d_count, .975)))
+cat(sprintf("median Δstrength     = %.3f [%.3f, %.3f]\n",
+            median(paired$d_weight), quantile(paired$d_weight, .025), quantile(paired$d_weight, .975)))
+```
+
+Show distribution of strength and number of interactions and calculate P-value for observed values (strength AD = 56.311, strength CT = 50.52, interactions AD = 16204, interactions CT = 13212)
+
+```{r}
+# Observed values
+obs <- list(
+  n_int_AD = 16204, n_int_CT = 13212,
+  str_AD   = 56.311, str_CT  = 50.52
+)
+obs_d_count  <- obs$n_int_AD - obs$n_int_CT   # +2992
+obs_d_weight <- obs$str_AD   - obs$str_CT     # +7.791
+obs_lfc_count  <- log2(obs$n_int_AD / obs$n_int_CT)
+obs_lfc_weight <- log2(obs$str_AD   / obs$str_CT)
+
+# Empirical two-tailed p-values (permutation test)
+p_count  <- mean(abs(paired$d_count)  >= abs(obs_d_count))
+p_weight <- mean(abs(paired$d_weight) >= abs(obs_d_weight))
+
+cat(sprintf("Observed Δinteractions = %+.0f  (log2FC = %+.3f),  p = %.4f\n",
+            obs_d_count, obs_lfc_count, p_count))
+cat(sprintf("Observed Δstrength     = %+.3f (log2FC = %+.3f),  p = %.4f\n",
+            obs_d_weight, obs_lfc_weight, p_weight))
+
+# One-tailed (AD > CT directional)
+p_count_1t  <- mean(paired$d_count  >= obs_d_count)
+p_weight_1t <- mean(paired$d_weight >= obs_d_weight)
+cat(sprintf("One-tailed p: interactions = %.4f,  strength = %.4f\n",
+            p_count_1t, p_weight_1t))
+```
+
+```{r fig.height=4, fig.width=8}
+library(tidyverse)
+library(patchwork)
+
+# Observed values
+obs_count  <- 16204 - 13212   # +2992
+obs_weight <- 56.311 - 50.52  # +7.791
+
+# P-values
+p2t_count  <- mean(abs(paired$d_count)  >= abs(obs_count))
+p1t_count  <- mean(paired$d_count       >= obs_count)
+p2t_weight <- mean(abs(paired$d_weight) >= abs(obs_weight))
+p1t_weight <- mean(paired$d_weight      >= obs_weight)
+
+fmt_p <- function(p, n = nrow(paired))
+  if (p == 0) paste0("< ", 1/n) else sprintf("%.3f", p)
+
+label_count  <- sprintf("Two-tailed p = %s | one-tailed p = %s",
+                         fmt_p(p2t_count), fmt_p(p1t_count))
+label_weight <- sprintf("Two-tailed p = %s | one-tailed p = %s",
+                         fmt_p(p2t_weight), fmt_p(p1t_weight))
+
+label_count  <- sprintf("Two-tailed p = %s",
+                         fmt_p(p2t_count))
+label_weight <- sprintf("Two-tailed p = %s",
+                         fmt_p(p2t_weight))
+
+# Helper: single histogram panel
+plot_null <- function(null_vec, obs_val, x_label, subtitle_txt,
+                      fill_col = "#2a78d6", bins = 20) {
+
+  df <- tibble(x = null_vec)
+
+  # bin width for the "observed" bin highlight
+  brks  <- pretty(range(null_vec), n = bins)
+  bw    <- brks[2] - brks[1]
+  obs_bin_lo <- floor(obs_val / bw) * bw
+
+  ggplot(df, aes(x = x)) +
+    # null distribution bars
+    geom_histogram(
+      aes(fill = after_stat(x >= obs_bin_lo & x < obs_bin_lo + bw)),
+      binwidth  = bw,
+      boundary  = min(brks),
+      color     = "white",
+      linewidth = 0.3,
+      show.legend = FALSE
+    ) +
+    scale_fill_manual(values = c("FALSE" = alpha(fill_col, 0.55),
+                                 "TRUE"  = "#e34948")) +
+    # observed value line
+    geom_vline(xintercept = obs_val, color = "#e34948",
+               linetype = "dashed", linewidth = 0.9) +
+    # observed value label
+    annotate("text",
+             x     = obs_val,
+             y     = Inf,
+             label = sprintf("obs = %s", format(round(obs_val, 2), big.mark = ",")),
+             hjust = -0.1, vjust = 1.5,
+             size  = 3.2, color = "#e34948") +
+    scale_x_continuous(labels = scales::comma) +
+    labs(x = x_label, y = "Count", subtitle = subtitle_txt) +
+    theme_bw() +
+    theme(
+      panel.grid.minor  = element_blank(),
+      panel.grid.major.x = element_blank(),
+      # plot.subtitle     = element_text(size = 9, color = "grey40")
+    )
+}
+
+# Build panels
+p1 <- plot_null(
+  null_vec     = paired$d_count,
+  obs_val      = obs_count,
+  x_label      = "\u0394 interactions (AD \u2212 CT)",
+  subtitle_txt = label_count,
+  fill_col     = "#2a78d6"
+)
+
+p2 <- plot_null(
+  null_vec     = paired$d_weight,
+  obs_val      = obs_weight,
+  x_label      = "\u0394 total strength (AD \u2212 CT)",
+  subtitle_txt = label_weight,
+  fill_col     = "#1baf7a"
+)
+
+# Combine
+(p12 <- p1 + p2 +
+  plot_annotation(
+    title   = "Permutation null distributions",
+    caption = sprintf("n = %d permutations; dashed line = observed value; red bar = observed bin",
+                      nrow(paired))
+  ))
+```
+
+## MATCHED-runs
+
+```{r eval = F}
+files <- list.files(paste0(OUTDIR,"/cellchat_perm_match_cells_runs"), pattern = "*_seed.*\\.RData", full.names = TRUE)
+f = files[1]
+summary_all <- lapply(files, function(f) {
+  
+  # skip if the summary file already exists
+  if (file.exists(gsub("\\.RData$", "summary.rds", f))) {
+    message(sprintf("Skipping %s (summary.rds already exists)", f))
+    return(readRDS(gsub("\\.RData$", "summary.rds", f)))
+  }
+  
+  e <- new.env()
+  load(f, envir = e)
+  
+  count_mat_df = reshape2::melt(e$res_CT$count_mat) %>%
+    mutate(seed = e$SEED, group = "CT") %>%
+    bind_rows(
+      reshape2::melt(e$res_AD$count_mat) %>% 
+        mutate(seed = e$SEED, group = "AD"))
+  colnames(count_mat_df) <- c("source", "target", "n_interactions", "seed", "group")
+  
+  weight_mat_df = reshape2::melt(e$res_CT$weight_mat) %>%
+    mutate(seed = e$SEED, group = "CT") %>%
+    bind_rows(
+      reshape2::melt(e$res_AD$weight_mat) %>% 
+        mutate(seed = e$SEED, group = "AD"))
+  colnames(weight_mat_df) <- c("source", "target", "total_strength", "seed", "group")
+  
+  count_weight_df = count_mat_df %>%
+    left_join(weight_mat_df, by = c("source", "target", "seed", "group"))
+  head(count_weight_df)
+  saveRDS(count_weight_df, gsub("\\.RData$", "count_weight.rds", f))
+  
+  # object.list <- list(CT = e$res_CT$cellchat_obj, AD = e$res_AD$cellchat_obj) # dataset1 = CT, dataset2 = AD
+  # cellchat <- mergeCellChat(object.list, 
+  #                         add.names = names(object.list), 
+  #                         merge.data = F, 
+  #                         cell.prefix = F) 
+  # saveRDS(cellchat, gsub("\\.RData$", "merged_cellchat.rds", f))
+  
+  saveRDS(e$summary_df, gsub("\\.RData$", "summary.rds", f))
+  e$summary_df
+}) |> bind_rows()
+```
+
+Check summary
+
+```{r}
+files <- list.files(paste0(OUTDIR,"/cellchat_perm_match_cells_runs"), pattern = "*summary*\\.rds", full.names = TRUE)
+summary_all <- lapply(files, function(f) { readRDS(f) }) |> bind_rows()
+
+## paired per-permutation contrast
+paired <- summary_all %>%
+  select(seed, group, n_interactions, total_strength) %>%
+  pivot_wider(names_from = group, values_from = c(n_interactions, total_strength)) %>%
+  mutate(d_count  = n_interactions_AD - n_interactions_CT,
+         d_weight = total_strength_AD - total_strength_CT,
+         lfc_count  = log2(n_interactions_AD / n_interactions_CT),
+         lfc_weight = log2(total_strength_AD / total_strength_CT))
+
+summary_all %>% group_by(group) %>%
+  summarise(across(c(n_cells, n_states, n_interactions, total_strength),
+                   list(mean = mean, sd = sd), .names = "{.col}_{.fn}")) %>% print()
+
+cat(sprintf("\nAD > CT in %d/%d permutations (interactions), %d/%d (strength)\n",
+            sum(paired$d_count > 0), nrow(paired),
+            sum(paired$d_weight > 0), nrow(paired)))
+cat(sprintf("median Δinteractions = %.1f  [%.1f, %.1f]\n",
+            median(paired$d_count), quantile(paired$d_count, .025), quantile(paired$d_count, .975)))
+cat(sprintf("median Δstrength     = %.3f [%.3f, %.3f]\n",
+            median(paired$d_weight), quantile(paired$d_weight, .025), quantile(paired$d_weight, .975)))
+```
+
+Consistency of the AD-CT differences across the matched-cell-count runs.
+
+```{r}
+files <- list.files(paste0(OUTDIR,"/cellchat_perm_match_cells_runs"), pattern = "*count_weight\\.rds", full.names = TRUE)
+count_weight_df <- lapply(files, function(f) { readRDS(f) }) |> bind_rows()
+
+cw <- count_weight_df %>% mutate(pair = paste(source, target, sep = " -> "))
+
+cw %>%
+  group_by(pair, group) %>%
+  summarise(across(c(n_interactions, total_strength), list(mean = mean, sd = sd), .names = "{.col}_{.fn}"), .groups = "drop") %>%
+  arrange(desc(n_interactions_mean)) %>%
+  print(n = 20)
+```
+
+```{r}
+# AD vs CT differences over the matched-cell-count runs
+
+library(dplyr)
+library(tidyr)
+library(purrr)
+library(tibble)
+library(ggplot2)
+library(ggrepel)
+library(ComplexHeatmap)
+library(circlize)
+
+PRIMARY_Q <- "q_val"
+
+# one row per pair and seed, AD and CT side by side
+cw <- cw %>%
+  distinct(source, target, seed, group, .keep_all = TRUE) %>%
+  mutate(pair = paste(source, target, sep = " -> "))
+
+cw_strength_paired_wide <- cw %>%
+  select(pair, seed, group, value = total_strength) %>%
+  pivot_wider(names_from = group, values_from = value) %>%
+  filter(!is.na(AD), !is.na(CT))
+
+cw_count_paired_wide <- cw %>%
+  select(pair, seed, group, value = n_interactions) %>%
+  pivot_wider(names_from = group, values_from = value) %>%
+  filter(!is.na(AD), !is.na(CT))
+
+# paired t-test per pair over the seeds
+res_strength <- cw_strength_paired_wide %>%
+  group_by(pair) %>%
+  summarise(
+    n_seeds = n(),
+    mean_AD = mean(AD),
+    mean_CT = mean(CT),
+    delta = mean(AD - CT),
+    sd_delta = sd(AD - CT),
+    n_concordant = sum(sign(AD - CT) == sign(delta)),
+    t_stat = delta / (sd_delta / sqrt(n_seeds)),
+    p_val = 2 * pt(-abs(t_stat), df = n_seeds - 1),
+    ci_lo = delta - qt(0.975, df = n_seeds - 1) * (sd_delta / sqrt(n_seeds)),
+    ci_hi = delta + qt(0.975, df = n_seeds - 1) * (sd_delta / sqrt(n_seeds)),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    conc_rate = n_concordant / n_seeds,
+    q_val = p.adjust(p_val, "BH"),
+    log2FC = log2((mean_AD + 1e-6) / (mean_CT + 1e-6)),
+    zero_var = !is.finite(t_stat)
+  )
+
+res_count <- cw_count_paired_wide %>%
+  group_by(pair) %>%
+  summarise(
+    n_seeds = n(),
+    mean_AD = mean(AD),
+    mean_CT = mean(CT),
+    delta = mean(AD - CT),
+    sd_delta = sd(AD - CT),
+    n_concordant = sum(sign(AD - CT) == sign(delta)),
+    t_stat = delta / (sd_delta / sqrt(n_seeds)),
+    p_val = 2 * pt(-abs(t_stat), df = n_seeds - 1),
+    ci_lo = delta - qt(0.975, df = n_seeds - 1) * (sd_delta / sqrt(n_seeds)),
+    ci_hi = delta + qt(0.975, df = n_seeds - 1) * (sd_delta / sqrt(n_seeds)),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    conc_rate = n_concordant / n_seeds,
+    q_val = p.adjust(p_val, "BH"),
+    log2FC = log2((mean_AD + 1e-6) / (mean_CT + 1e-6)),
+    zero_var = !is.finite(t_stat)
+  )
+
+# diagnostics
+res_strength %>% count(zero_var)
+res_strength %>% count(n_seeds)
+res_count %>% count(zero_var)
+res_count %>% count(n_seeds)
+
+diag_s <- res_strength %>% filter(!zero_var) %>%
+  mutate(robust = .data[[PRIMARY_Q]] < 0.05 & conc_rate >= 0.90)
+
+diag_n <- res_count %>% filter(!zero_var) %>%
+  mutate(robust = .data[[PRIMARY_Q]] < 0.05 & conc_rate >= 0.90)
+
+diag_s %>% filter(.data[[PRIMARY_Q]] < 0.05) %>% summarise(median_conc = median(conc_rate), min_conc = min(conc_rate))
+diag_n %>% filter(.data[[PRIMARY_Q]] < 0.05) %>% summarise(median_conc = median(conc_rate), min_conc = min(conc_rate))
+
+# concordance histograms
+ggplot(diag_s, aes(conc_rate)) +
+  geom_histogram(binwidth = 0.02) +
+  geom_vline(xintercept = 0.9, linetype = 2, colour = "red") +
+  labs(title = "Total strength", x = "Fraction of seeds agreeing on direction", y = "count") +
+  theme_bw()
+
+ggplot(diag_n, aes(conc_rate)) +
+  geom_histogram(binwidth = 0.02) +
+  geom_vline(xintercept = 0.9, linetype = 2, colour = "red") +
+  labs(title = "Number of interactions", x = "Fraction of seeds agreeing on direction", y = "count") +
+  theme_bw()
+# threshold 0.90, between the ~0.5 and ~1.0 clusters
+
+# volcano plots
+ggplot(diag_s, aes(delta, -log10(.data[[PRIMARY_Q]]))) +
+  geom_point(aes(colour = robust, alpha = conc_rate), size = 2) +
+  geom_hline(yintercept = -log10(0.05), linetype = 2, colour = "grey40") +
+  geom_vline(xintercept = 0, colour = "grey80") +
+  geom_text_repel(
+    data = ~ slice_max(filter(.x, robust), abs(delta), n = 20),
+    aes(label = pair), size = 3, max.overlaps = 25, segment.size = 0.3
+  ) +
+  scale_colour_manual(values = c(`TRUE` = "firebrick", `FALSE` = "grey70")) +
+  scale_alpha_continuous(range = c(0.3, 1), name = "seed\nconcordance") +
+  labs(x = "Δ total strength (AD − CT), mean across seeds",
+       y = paste0("-log10(", PRIMARY_Q, ")"),
+       colour = paste0("robust\n(", PRIMARY_Q, "<0.05 &\nconcordance≥0.90)"),
+       title = "Total strength") +
+  theme_bw(base_size = 12)
+
+ggplot(diag_n, aes(delta, -log10(.data[[PRIMARY_Q]]))) +
+  geom_point(aes(colour = robust, alpha = conc_rate), size = 2) +
+  geom_hline(yintercept = -log10(0.05), linetype = 2, colour = "grey40") +
+  geom_vline(xintercept = 0, colour = "grey80") +
+  geom_text_repel(
+    data = ~ slice_max(filter(.x, robust), abs(delta), n = 20),
+    aes(label = pair), size = 3, max.overlaps = 25, segment.size = 0.3
+  ) +
+  scale_colour_manual(values = c(`TRUE` = "firebrick", `FALSE` = "grey70")) +
+  scale_alpha_continuous(range = c(0.3, 1), name = "seed\nconcordance") +
+  labs(x = "Δ number of interactions (AD − CT), mean across seeds",
+       y = paste0("-log10(", PRIMARY_Q, ")"),
+       colour = paste0("robust\n(", PRIMARY_Q, "<0.05 &\nconcordance≥0.90)"),
+       title = "Number of interactions") +
+  theme_bw(base_size = 12)
+
+# Heatmaps of the AD - CT change (fixed order; bars = column and row sums)
+to_mat <- function(df, value_col) {
+  df %>%
+    select(source, target, value = all_of(value_col)) %>%
+    pivot_wider(names_from = target, values_from = value) %>%
+    column_to_rownames("source") %>%
+    as.matrix()
+}
+
+# strength
+hm_df_s <- diag_s %>% separate(pair, into = c("source", "target"), sep = " -> ")
+
+mat_delta_s <- to_mat(hm_df_s, "delta")
+mat_q_s     <- to_mat(hm_df_s, PRIMARY_Q)
+mat_conc_s  <- to_mat(hm_df_s, "conc_rate")
+
+common_s <- union(rownames(mat_delta_s), colnames(mat_delta_s))
+mat_delta_s <- mat_delta_s[common_s, common_s]
+mat_q_s     <- mat_q_s[common_s, common_s]
+mat_conc_s  <- mat_conc_s[common_s, common_s]
+mat_delta_s[is.na(mat_delta_s)] <- 0   # CellChat treats absent pairs as 0 signal
+
+col_fun_s <- colorRamp2(
+  c(-max(abs(mat_delta_s)), 0, max(abs(mat_delta_s))),
+  c("#2166AC", "white", "#B2182B")
+)
+
+col_sum_s <- colSums(mat_delta_s)   # incoming per target
+row_sum_s <- rowSums(mat_delta_s)   # outgoing per source
+
+top_anno_s <- HeatmapAnnotation(
+  Incoming = anno_barplot(col_sum_s, gp = gpar(fill = ifelse(col_sum_s >= 0, "#B2182B", "#2166AC")),
+                           border = FALSE, axis_param = list(gp = gpar(fontsize = 8))),
+  annotation_name_side = "left", annotation_name_gp = gpar(fontsize = 9)
+)
+right_anno_s <- rowAnnotation(
+  Outgoing = anno_barplot(row_sum_s, gp = gpar(fill = ifelse(row_sum_s >= 0, "#B2182B", "#2166AC")),
+                           border = FALSE, axis_param = list(gp = gpar(fontsize = 8))),
+  annotation_name_gp = gpar(fontsize = 9), annotation_name_side = "top", annotation_name_rot = 0
+)
+
+Heatmap(
+  mat_delta_s, name = "Δ strength\n(AD − CT)", col = col_fun_s, na_col = "grey95",
+  row_title = "Source", column_title = "Target (Δ total strength, AD − CT)",
+  cluster_rows = FALSE, cluster_columns = FALSE,   # fixed order, CellChat style
+  top_annotation = top_anno_s, right_annotation = right_anno_s,
+  row_names_gp = gpar(fontsize = 8), column_names_gp = gpar(fontsize = 8),
+  cell_fun = function(j, i, x, y, w, h, fill) {
+    q <- mat_q_s[i, j]; conc <- mat_conc_s[i, j]
+    if (is.na(q)) return(invisible(NULL))
+    if (q < 0.05 && !is.na(conc) && conc >= 0.90) {
+      grid.text("*", x, y, gp = gpar(fontsize = 12, fontface = "bold"))
+    } else if (q < 0.05) {
+      grid.text("·", x, y, gp = gpar(fontsize = 12))
+    }
+  },
+  rect_gp = gpar(col = "white", lwd = 0.5)
+)
+
+# count
+hm_df_n <- diag_n %>% separate(pair, into = c("source", "target"), sep = " -> ")
+
+mat_delta_n <- to_mat(hm_df_n, "delta")
+mat_q_n     <- to_mat(hm_df_n, PRIMARY_Q)
+mat_conc_n  <- to_mat(hm_df_n, "conc_rate")
+
+common_n <- union(rownames(mat_delta_n), colnames(mat_delta_n))
+mat_delta_n <- mat_delta_n[common_n, common_n]
+mat_q_n     <- mat_q_n[common_n, common_n]
+mat_conc_n  <- mat_conc_n[common_n, common_n]
+mat_delta_n[is.na(mat_delta_n)] <- 0
+
+col_fun_n <- colorRamp2(
+  c(-max(abs(mat_delta_n)), 0, max(abs(mat_delta_n))),
+  c("#2166AC", "white", "#B2182B")
+)
+
+col_sum_n <- colSums(mat_delta_n)
+row_sum_n <- rowSums(mat_delta_n)
+
+top_anno_n <- HeatmapAnnotation(
+  Incoming = anno_barplot(col_sum_n, gp = gpar(fill = ifelse(col_sum_n >= 0, "#B2182B", "#2166AC")),
+                           border = FALSE, axis_param = list(gp = gpar(fontsize = 8))),
+  annotation_name_side = "left", annotation_name_gp = gpar(fontsize = 9)
+)
+right_anno_n <- rowAnnotation(
+  Outgoing = anno_barplot(row_sum_n, gp = gpar(fill = ifelse(row_sum_n >= 0, "#B2182B", "#2166AC")),
+                           border = FALSE, axis_param = list(gp = gpar(fontsize = 8))),
+  annotation_name_gp = gpar(fontsize = 9), annotation_name_side = "top", annotation_name_rot = 0
+)
+
+Heatmap(
+  mat_delta_n, name = "Δ n_interactions\n(AD − CT)", col = col_fun_n, na_col = "grey95",
+  row_title = "Source", column_title = "Target (Δ number of interactions, AD − CT)",
+  cluster_rows = FALSE, cluster_columns = FALSE,
+  top_annotation = top_anno_n, right_annotation = right_anno_n,
+  row_names_gp = gpar(fontsize = 8), column_names_gp = gpar(fontsize = 8),
+  cell_fun = function(j, i, x, y, w, h, fill) {
+    q <- mat_q_n[i, j]; conc <- mat_conc_n[i, j]
+    if (is.na(q)) return(invisible(NULL))
+    if (q < 0.05 && !is.na(conc) && conc >= 0.90) {
+      grid.text("*", x, y, gp = gpar(fontsize = 12, fontface = "bold"))
+    } else if (q < 0.05) {
+      grid.text("·", x, y, gp = gpar(fontsize = 12))
+    }
+  },
+  rect_gp = gpar(col = "white", lwd = 0.5)
+)
+
+# forest plots with 95% CI
+top_hits_s <- diag_s %>% filter(robust) %>% slice_max(abs(delta), n = 25) %>%
+  arrange(delta) %>% mutate(pair = factor(pair, levels = pair))
+
+ggplot(top_hits_s, aes(x = delta, y = pair)) +
+  geom_vline(xintercept = 0, colour = "grey80") +
+  geom_errorbarh(aes(xmin = ci_lo, xmax = ci_hi, colour = delta > 0), height = 0.25, linewidth = 0.7) +
+  geom_point(aes(colour = delta > 0, size = -log10(.data[[PRIMARY_Q]]))) +
+  scale_colour_manual(values = c(`TRUE` = "firebrick", `FALSE` = "#2166AC"),
+                       labels = c("higher in CT", "higher in AD"), name = NULL) +
+  scale_size_continuous(name = paste0("-log10(", PRIMARY_Q, ")"), range = c(2, 5)) +
+  labs(x = "Δ total strength (AD − CT), mean ± 95% CI", y = NULL, title = "Total strength") +
+  theme_bw(base_size = 11) + theme(panel.grid.major.y = element_blank())
+
+top_hits_n <- diag_n %>% filter(robust) %>% slice_max(abs(delta), n = 25) %>%
+  arrange(delta) %>% mutate(pair = factor(pair, levels = pair))
+
+ggplot(top_hits_n, aes(x = delta, y = pair)) +
+  geom_vline(xintercept = 0, colour = "grey80") +
+  geom_errorbarh(aes(xmin = ci_lo, xmax = ci_hi, colour = delta > 0), height = 0.25, linewidth = 0.7) +
+  geom_point(aes(colour = delta > 0, size = -log10(.data[[PRIMARY_Q]]))) +
+  scale_colour_manual(values = c(`TRUE` = "firebrick", `FALSE` = "#2166AC"),
+                       labels = c("higher in CT", "higher in AD"), name = NULL) +
+  scale_size_continuous(name = paste0("-log10(", PRIMARY_Q, ")"), range = c(2, 5)) +
+  labs(x = "Δ number of interactions (AD − CT), mean ± 95% CI", y = NULL, title = "Number of interactions") +
+  theme_bw(base_size = 11) + theme(panel.grid.major.y = element_blank())
+```
+
+```{r fig.height=12, fig.width=12}
+library(patchwork)
+library(grid)
+library(cowplot)
+
+# Plots
+p_hist_s <- ggplot(diag_s, aes(conc_rate)) +
+  geom_histogram(binwidth = 0.02) +
+  geom_vline(xintercept = 0.9, linetype = 2, colour = "red") +
+  labs(title = "Total strength", x = "Fraction of seeds agreeing on direction", y = "count") +
+  theme_bw(base_size = 10)
+
+p_hist_n <- ggplot(diag_n, aes(conc_rate)) +
+  geom_histogram(binwidth = 0.02) +
+  geom_vline(xintercept = 0.9, linetype = 2, colour = "red") +
+  labs(title = "Number of interactions", x = "Fraction of seeds agreeing on direction", y = "count") +
+  theme_bw(base_size = 10)
+
+p_volcano_s <- ggplot(diag_s, aes(delta, -log10(.data[[PRIMARY_Q]]))) +
+  geom_point(aes(colour = robust, alpha = conc_rate), size = 2) +
+  geom_hline(yintercept = -log10(0.05), linetype = 2, colour = "grey40") +
+  geom_vline(xintercept = 0, colour = "grey80") +
+  geom_text_repel(
+    data = ~ slice_max(filter(.x, robust), abs(delta), n = 15),
+    aes(label = pair), size = 2.5, max.overlaps = 20, segment.size = 0.3
+  ) +
+  scale_colour_manual(values = c(`TRUE` = "firebrick", `FALSE` = "grey70")) +
+  scale_alpha_continuous(range = c(0.1, 1), name = "Permutation\nconcordance") +
+  labs(x = "Δ total strength (AD − CT)", y = paste0("-log10(FDR)"),
+       colour = "Robust", title = "Total strength") +
+  theme_bw(base_size = 10)
+
+p_volcano_n <- ggplot(diag_n, aes(delta, -log10(.data[[PRIMARY_Q]]))) +
+  geom_point(aes(colour = robust, alpha = conc_rate), size = 2) +
+  geom_hline(yintercept = -log10(0.05), linetype = 2, colour = "grey40") +
+  geom_vline(xintercept = 0, colour = "grey80") +
+  geom_text_repel(
+    data = ~ slice_max(filter(.x, robust), abs(delta), n = 15),
+    aes(label = pair), size = 2.5, max.overlaps = 20, segment.size = 0.3
+  ) +
+  scale_colour_manual(values = c(`TRUE` = "firebrick", `FALSE` = "grey70")) +
+  scale_alpha_continuous(range = c(0.1, 1), name = "Permutation\nconcordance") +
+  labs(x = "Δ number of interactions (AD − CT)", y = paste0("-log10(FDR)"),
+       colour = "Robust", title = "Number of interactions") +
+  theme_bw(base_size = 10)
+
+# install.packages("ggh4x") if not already available
+library(ggh4x)
+
+# top hits of both metrics in one table
+top_hits_combined <- bind_rows(
+  top_hits_s %>% mutate(metric = "Total strength"),
+  top_hits_n %>% mutate(metric = "Number of interactions")
+) %>%
+  mutate(metric = factor(metric, levels = c("Total strength", "Number of interactions")))
+
+# order pairs by delta within each facet
+top_hits_combined <- top_hits_combined %>%
+  group_by(metric) %>%
+  mutate(pair = factor(pair, levels = pair[order(delta)])) %>%
+  ungroup()
+
+# faceted forest plot, panel heights proportional to the number of pairs
+top_hits_combined$metric <- factor(top_hits_combined$metric, levels = c("Number of interactions", "Total strength"))
+
+# per-facet ordering key
+top_hits_combined <- top_hits_combined %>%
+  group_by(metric) %>%
+  arrange(delta, .by_group = TRUE) %>%
+  mutate(pair_facet = factor(paste(metric, pair, sep = "___"),
+                              levels = paste(metric, pair, sep = "___"))) %>%
+  ungroup()
+
+p_forest_combined <- ggplot(top_hits_combined, aes(x = delta, y = pair_facet)) +
+  geom_vline(xintercept = 0, colour = "grey80") +
+  geom_errorbarh(aes(xmin = ci_lo, xmax = ci_hi, colour = delta > 0),
+                  height = 0.25, linewidth = 0.6) +
+  geom_point(aes(colour = delta > 0, size = -log10(.data[[PRIMARY_Q]]))) +
+  scale_colour_manual(values = c(`TRUE` = "firebrick", `FALSE` = "#2166AC"),
+                       labels = c("higher in CT", "higher in AD"), name = NULL) +
+  scale_size_continuous(name = "-log10(FDR)", range = c(1.5, 4)) +
+  scale_y_discrete(labels = function(x) sub("^.*___", "", x)) +   # strip the metric prefix back off
+  facet_grid2(rows = vars(metric), scales = "free", space = "free", independent = "x") +
+  labs(x = "Δ (AD − CT), mean ± 95% CI", y = NULL) +
+  theme_bw(base_size = 10) +
+  theme(
+    panel.grid.major.y = element_blank(),
+    strip.placement = "outside",
+    strip.text.y.left = element_text(angle = 0, face = "bold"),
+    strip.background = element_rect(fill = "grey95", colour = NA)
+  )
+
+p_forest_combined
+
+# heatmaps as grobs for patchwork
+hm_grob_s <- grid.grabExpr(draw(
+  Heatmap(
+    mat_delta_s, name = "Δ strength", col = col_fun_s, na_col = "grey95",
+    row_title = "Source", column_title = "Target (Δ strength)",
+    cluster_rows = FALSE, cluster_columns = FALSE,
+    bottom_annotation = top_anno_s, right_annotation = right_anno_s,
+    row_names_gp = gpar(fontsize = 8), column_names_gp = gpar(fontsize = 8),
+    cell_fun = function(j, i, x, y, w, h, fill) {
+      q <- mat_q_s[i, j]; conc <- mat_conc_s[i, j]
+      if (is.na(q)) return(invisible(NULL))
+      if (q < 0.05 && !is.na(conc) && conc >= 0.90) {
+        grid.text("*", x, y, vjust = 0.77, gp = gpar(fontsize = 12, fontface = "bold"))
+      } else if (q < 0.05) {
+        grid.text("·", x, y, gp = gpar(fontsize = 12))
+      }
+    },
+    width = ncol(mat_delta_s)*unit(4.5, "mm"), 
+    height = nrow(mat_delta_s)*unit(3.5, "mm"),
+    heatmap_legend_param = list(
+      title_position = "leftcenter-rot",
+      legend_height = unit(1.5, "cm") ),
+    rect_gp = gpar(col = "white", lwd = 0.3)
+  )
+))
+
+hm_grob_n <- grid.grabExpr(draw(
+  Heatmap(
+    mat_delta_n, name = "Δ interactions", col = col_fun_n, na_col = "grey95",
+    row_title = "Source", column_title = "Target (Δ interactions)",
+    cluster_rows = FALSE, cluster_columns = FALSE,
+    bottom_annotation = top_anno_n, right_annotation = right_anno_n,
+    row_names_gp = gpar(fontsize = 8), column_names_gp = gpar(fontsize = 8),
+    cell_fun = function(j, i, x, y, w, h, fill) {
+      q <- mat_q_n[i, j]; conc <- mat_conc_n[i, j]
+      if (is.na(q)) return(invisible(NULL))
+      if (q < 0.05 && !is.na(conc) && conc >= 0.90) {
+        grid.text("*", x, y, vjust = 0.77, gp = gpar(fontsize = 12, fontface = "bold"))
+      } else if (q < 0.05) {
+        grid.text("·", x, y, gp = gpar(fontsize = 12))
+      }
+    },
+    width = ncol(mat_delta_n)*unit(4.5, "mm"), 
+    height = nrow(mat_delta_n)*unit(3.5, "mm"),
+    heatmap_legend_param = list(
+      title_position = "leftcenter-rot",
+      legend_height = unit(1.5, "cm") ),
+    rect_gp = gpar(col = "white", lwd = 0.3)
+  )
+))
+
+p_heatmap_s <- wrap_elements(full = hm_grob_s)
+p_heatmap_n <- wrap_elements(full = hm_grob_n)
+
+# panel layout
+panel_ab <- (p_heatmap_n | p_heatmap_s) 
+panel_cd <- (p_volcano_n / p_volcano_s)
+panel_ef <- (p_forest_combined)
+
+(panel <- (panel_ab) / (panel_cd | panel_ef) + 
+  plot_layout(heights = c(.7, 1)) +
+  plot_annotation(tag_levels = "a"))
+```
+
+# Figures and tables
+Supplementary Figure S7. The eval=FALSE chunk builds it from the full inputs and writes it to
+`output/figures/`.
+
+```{r fig_setup, include=FALSE}
+source("../setup.R")
+```
+## Supplementary Figure S7
+
+```{r supp_fig07, eval=FALSE}
+local({
+# Supplementary Figure S7: a) UMAP by pathological AD; b-c) number and strength of interactions, CT vs AD;
+# d-e) permutation null distributions of the AD - CT differences.
+# Inputs: discovery Seurat object, AD/CT CellChat objects (Discovery/cellchat_discovery_ADvsCT.Rmd) and the null runs
+# of Discovery/cellchat_perm_null.R
+# Output: supp_fig07.pdf
+
+library(CellChat)
+library(ComplexHeatmap)
+work_dir <- disc_dir
+cols <- ad_ct_cols
+# AD/CT objects written by Discovery/cellchat_discovery_ADvsCT.Rmd
+load(paste0(work_dir, "cellchat_object.list_AD_CT.RData")) # object.list
+load(paste0(work_dir, "cellchat_merged_AD_CT.RData"))      # cellchat
+library(Seurat)
+library(tidyverse)
+
+# a) UMAP coloured by pathological diagnosis
+seurat_obj_437p <- load_seurat_with_pheno()
+seurat_obj_437p@meta.data$ad_reagan <- as.factor(seurat_obj_437p@meta.data$ad_reagan)
+
+p_umap <- DimPlot(seurat_obj_437p, reduction = "umap", group.by = c("ad_reagan")) + 
+  scale_color_manual(values = c("#0072B2", "#D55E00")) + 
+  ggtitle("Pathological diagnosis of AD")
+
+# b-c) Number and strength of interactions, CT vs AD
+gg1 <- compareInteractions(cellchat, show.legend = F, group = c("CT", "AD"), measure = "count", color.use = cols)
+gg2 <- compareInteractions(cellchat, show.legend = F, group = c("CT", "AD"), measure = "weight", color.use = cols)
+
+# d-e) Null distributions: AD/CT labels shuffled between donors (shuffle_col = "group"), 300 runs of
+#      Discovery/cellchat_perm_null.R (launched from Discovery/cellchat_discovery_permutationTest_ADvsCT.Rmd)
+OUTDIR <- paste0(work_dir, "cellchat_perm")
+files <- list.files(paste0(OUTDIR,"/null_runs"), pattern = "*summary*\\.rds", full.names = TRUE)
+summary_all <- lapply(files, function(f) { readRDS(f) }) |> bind_rows()
+
+library(tidyverse)
+# Paired AD - CT contrast per permutation
+paired <- summary_all %>%
+  select(seed, group, n_interactions, total_strength) %>%
+  pivot_wider(names_from = group, values_from = c(n_interactions, total_strength)) %>%
+  mutate(d_count  = n_interactions_AD - n_interactions_CT,
+         d_weight = total_strength_AD - total_strength_CT,
+         lfc_count  = log2(n_interactions_AD / n_interactions_CT),
+         lfc_weight = log2(total_strength_AD / total_strength_CT))
+
+# Observed totals of the discovery network (AD minus CT)
+obs_count  <- 16204 - 13212   # +2992
+obs_weight <- 56.311 - 50.52  # +5.791
+
+# P-values
+p2t_count  <- mean(abs(paired$d_count - mean(paired$d_count)) >= abs(obs_count - mean(paired$d_count)))  # null centred on its mean (Methods)
+p1t_count  <- mean(paired$d_count       >= obs_count)
+p2t_weight <- mean(abs(paired$d_weight - mean(paired$d_weight)) >= abs(obs_weight - mean(paired$d_weight)))
+p1t_weight <- mean(paired$d_weight      >= obs_weight)
+
+fmt_p <- function(p, n = nrow(paired))
+  if (p == 0) paste0("< ", 1/n) else sprintf("%.3f", p)
+
+label_count  <- sprintf("Two-tailed p = %s | one-tailed p = %s",
+                         fmt_p(p2t_count), fmt_p(p1t_count))
+label_weight <- sprintf("Two-tailed p = %s | one-tailed p = %s",
+                         fmt_p(p2t_weight), fmt_p(p1t_weight))
+
+# Only the two-tailed p is shown
+label_count  <- sprintf("Two-tailed p = %s",
+                         fmt_p(p2t_count))
+label_weight <- sprintf("Two-tailed p = %s",
+                         fmt_p(p2t_weight))
+
+# Null distribution with the observed value (dashed)
+plot_null <- function(null_vec, obs_val, x_label, subtitle_txt)
+  ggplot(tibble(x = null_vec), aes(x)) + geom_histogram(bins = 20) +
+    geom_vline(xintercept = obs_val, colour = "#e34948", linetype = "dashed") +
+    labs(x = x_label, y = "Count", subtitle = subtitle_txt) + theme_bw()
+p12 <- plot_null(paired$d_count, obs_count, "\u0394 interactions (AD \u2212 CT)", label_count) +
+  plot_null(paired$d_weight, obs_weight, "\u0394 total strength (AD \u2212 CT)", label_weight)
+
+cairo_pdf(out_file("supp_fig07.pdf"), width = 6, height = 4, onefile = TRUE) # Δ and − need cairo
+print(p_umap)
+print(gg1 + gg2)
+print(p12)
+dev.off()
+})
+```
+
+# Session info
+```{r}
+sessionInfo()
+```
+

@@ -1,13 +1,17 @@
 ---
-title: "Myeloid cell–cell communication analysis"
+title: "Myeloid cell-cell communication analysis"
 subtitle: "Cellchat pipeline for comparison"
 author:  |
- | Loren dos Santos 
- | Federal University of Parana 
- | Curitiba, PR, Brazil 
+ | Loren dos Santos
+ | Federal University of Parana
+ | Curitiba, PR, Brazil
  |
- | Katia Lopes 
- | Rush Alzheimer’s Disease Center
+ | Katia Lopes
+ | Rush Alzheimer's Disease Center
+ | Chicago, IL, USA
+ |
+ | Ricardo Vialle
+ | Rush Alzheimer's Disease Center
  | Chicago, IL, USA
 date: "`r Sys.Date()`"
 output: 
@@ -27,8 +31,21 @@ output:
 #This command clean all variables. BE CAREFULL!!! 
 rm(list = setdiff(ls(), lsf.str()))
 
-work_dir = "/pastel/Github_scripts/cell_comm_mic/discovery/"
-# load("/pastel/resources/20240409_snRNAseq_AMPAD/pheno4mic_sn.Rdata")
+work_dir = "../data/discovery_results/"
+# load("../data/phenotypes/snrna_phenotypes.Rdata")
+```
+
+```{js zoom-jquery, echo = FALSE}
+ $(document).ready(function() {
+    $('body').prepend('<div class=\"zoomDiv\"><img src=\"\" class=\"zoomImg\"></div>');
+    $('img:not(.zoomImg)').click(function() {
+      $('.zoomImg').attr('src', $(this).attr('src')).css({width: '100%'});
+      $('.zoomDiv').css({opacity: '1', width: 'auto', border: '1px solid white', borderRadius: '5px', position: 'fixed', top: '50%', left: '50%', marginRight: '-50%', transform: 'translate(-50%, -50%)', boxShadow: '0px 0px 50px #888888', zIndex: '50', overflow: 'auto', maxHeight: '100%'});
+    });
+    $('img.zoomImg').click(function() {
+      $('.zoomDiv').css({opacity: '0', width: '0%'});
+    });
+  });
 ```
 
 ```{r Helper Functions, echo = FALSE}
@@ -58,7 +75,7 @@ options(stringsAsFactors = FALSE)
 # Load files 
 
 "Users need to first run CellChat on each dataset separately and then merge different CellChat objects together." 
-```{r merge}
+```{r merge, eval=FALSE}
 # v CellChat_2.1.2 
 load(paste0(work_dir, "cellchat_CT.Rdata")) # 30126 cells
 load(paste0(work_dir, "cellchat_AD.Rdata")) # 53938 cells
@@ -70,6 +87,13 @@ cellchat <- mergeCellChat(object.list,
                           merge.data = F, # only merges the data of signaling genes
                           cell.prefix = F) # Default = F 
 cellchat 
+```
+
+```{r merge_saved}
+# Merged object and the list of the two objects, saved at the end of this report
+load(paste0(work_dir, "cellchat_object.list_AD_CT.RData")) # object.list
+load(paste0(work_dir, "cellchat_merged_AD_CT.RData"))      # cellchat
+cellchat
 ```
 
 # Part I: Identify altered interactions 
@@ -151,7 +175,7 @@ for (i in 1:length(object.list)) {
 ## Coarse cell types
 
 Show the number of interactions between any two cell types in each dataset.
-```{r coarse, fig.width=10, fig.height=5}
+```{r coarse, fig.width=10, fig.height=5, eval=FALSE}
 group.cellType <- c(rep("Mic.8", 4), rep("Mic.11", 4), rep("Mic.15", 4))
 group.cellType <- factor(group.cellType, levels = c("Mic.8", "Mic.11", "Mic.15"))
 object.list <- lapply(object.list, function(x) {mergeInteractions(x, group.cellType)})
@@ -164,6 +188,15 @@ for (i in 1:length(object.list)) {
   netVisual_circle(object.list[[i]]@net$count.merged, weight.scale = T, label.edge= T, edge.weight.max = weight.max[3], edge.width.max = 12, title.name = paste0("Number of interactions - ", names(object.list)[i]))
 }
 
+```
+
+```{r coarse_saved, fig.width=10, fig.height=5}
+# Merged interactions as saved in object.list
+weight.max <- getMaxWeight(object.list, slot.name = c("idents", "net", "net"), attribute = c("idents","count", "count.merged"))
+par(mfrow = c(1,2), xpd=TRUE)
+for (i in 1:length(object.list)) {
+  netVisual_circle(object.list[[i]]@net$count.merged, weight.scale = T, label.edge= T, edge.weight.max = weight.max[3], edge.width.max = 12, title.name = paste0("Number of interactions - ", names(object.list)[i]))
+}
 ```
 
 ## Communication in 2D 
@@ -186,7 +219,7 @@ patchwork::wrap_plots(plots = gg)
 ```
 
 # Part II: altered signaling 
-```{r fig.height=10, fig.width=15}
+```{r similarity, fig.height=10, fig.width=15, eval=FALSE}
 cellchat <- computeNetSimilarityPairwise(cellchat, type = "functional")
 cellchat <- netEmbedding(cellchat, type = "functional", umap.method = "uwot")
 
@@ -194,6 +227,11 @@ cellchat <- netEmbedding(cellchat, type = "functional", umap.method = "uwot")
 cellchat <- netClustering(cellchat, type = "functional")
 
 # Classification learning of the signaling networks for datasets 1 2
+netVisual_embeddingPairwise(cellchat, type = "functional", label.size = 3.5)
+```
+
+```{r similarity_saved, fig.height=10, fig.width=15}
+# Embedding and clusters as saved in cellchat_merged_AD_CT.RData
 netVisual_embeddingPairwise(cellchat, type = "functional", label.size = 3.5)
 ```
 
@@ -222,7 +260,6 @@ sb1 <- rankNet(cellchat,
                do.stat = TRUE, # whether do a Wilcoxon test
                color.use = cols,
                cutoff.pvalue = 0.05)
-
 
 sb2 <- rankNet(cellchat, 
                mode = "comparison", 
@@ -306,7 +343,7 @@ netVisual_bubble(cellchat,
 ```
 
 ## Up and down genes in AD 
-```{r}
+```{r de, eval=FALSE}
 # define a positive dataset
 pos.dataset = "AD"
 features.name = paste0(pos.dataset, ".merged")
@@ -347,6 +384,19 @@ gene.down <- extractGeneSubsetFromPair(net.down, cellchat)
 gene.down
 ```
 
+```{r de_saved}
+# The DE results are saved in cellchat_merged_AD_CT.RData; map them onto the communications as above
+pos.dataset = "AD"
+features.name = paste0(pos.dataset, ".merged")
+net <- netMappingDEG(cellchat, features.name = features.name, variable.all = TRUE)
+net.up <- subsetCommunication(cellchat, net = net, datasets = pos.dataset, ligand.logFC = 0.05, receptor.logFC = NULL)
+net.down <- subsetCommunication(cellchat, net = net, datasets = pos.dataset, ligand.logFC = -0.05, receptor.logFC = NULL)
+gene.up <- extractGeneSubsetFromPair(net.up, cellchat)
+gene.up
+gene.down <- extractGeneSubsetFromPair(net.down, cellchat)
+gene.down
+```
+
 ```{r up_chord, fig.height=5, fig.width=5}
 # levels(cellchat@idents[[1]])
 
@@ -374,9 +424,634 @@ createDT(df)
 ```
 
 # Save the objects 
-```{r}
+```{r save_objects, eval=FALSE}
 # export the merged CellChat object and the list of the two separate objects 
 save(object.list, file = paste0(work_dir, "cellchat_object.list_AD_CT.RData"))
 save(cellchat, file = paste0(work_dir, "cellchat_merged_AD_CT.RData")) 
+```
+
+# Figures and tables
+Figure 3, Supplementary Tables 9-15 and Supplementary Figures S8-S11, S13 and S14. The eval=FALSE chunks build them
+from the full inputs and write to `output/tables/` and `output/figures/`; the report shows the
+saved tables.
+
+```{r fig_setup, include=FALSE}
+source("../setup.R")
+```
+## Supplementary Tables 9-10
+
+CellChat links of the AD (9) and CT (10) networks.
+
+```{r supp_table09, eval=FALSE}
+# Supplementary Table 9: cell communication results, AD participants
+# Source: Discovery/cellchat_discovery_AD.Rmd (subsetCommunication)
+
+library(CellChat)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_AD.Rdata"))
+save_tsv(subsetCommunication(cellchat_AD), "supp_table09_cellchat_AD.tsv")
+```
+
+```{r supp_table10, eval=FALSE}
+# Supplementary Table 10: cell communication results, CT participants
+# Source: Discovery/cellchat_discovery_CT.Rmd (subsetCommunication)
+
+library(CellChat)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_CT.Rdata"))
+save_tsv(subsetCommunication(cellchat_CT), "supp_table10_cellchat_CT.tsv")
+```
+
+```{r st9_10}
+createDT(head(data.table::fread("../output/tables/supp_table09_cellchat_AD.tsv"), 1000), caption = "supp_table09_cellchat_AD.tsv")
+createDT(head(data.table::fread("../output/tables/supp_table10_cellchat_CT.tsv"), 1000), caption = "supp_table10_cellchat_CT.tsv")
+```
+
+## Supplementary Tables 11-14
+
+NMF outgoing and incoming patterns of the AD (11, 12) and CT (13, 14) networks.
+
+```{r supp_table11, eval=FALSE}
+# Supplementary Table 11: NMF outgoing patterns, AD
+# Source: NMF as in Discovery/cellchat_discovery_AD.Rmd (identifyCommunicationPatterns, k = 4)
+
+# NMF contributions of each cell group and signaling pathway to each pattern (pattern labels and descriptions of the
+# published table were added by hand).
+library(CellChat)
+library(NMF)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_AD.Rdata"))
+obj <- identifyCommunicationPatterns(cellchat_AD, pattern = "outgoing", k = 4, slot.name = "netP", heatmap.show = FALSE)
+res <- obj@netP$pattern$outgoing$pattern
+save_tsv(res$cell, "supp_table11_nmf_outgoing_cells.tsv")
+save_tsv(res$signaling, "supp_table11_nmf_outgoing_signaling.tsv")
+```
+
+```{r supp_table12, eval=FALSE}
+# Supplementary Table 12: NMF incoming patterns, AD
+# Source: NMF as in Discovery/cellchat_discovery_AD.Rmd (identifyCommunicationPatterns, k = 4)
+
+# NMF contributions per pattern
+library(CellChat)
+library(NMF)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_AD.Rdata"))
+obj <- identifyCommunicationPatterns(cellchat_AD, pattern = "incoming", k = 4, slot.name = "netP", heatmap.show = FALSE)
+res <- obj@netP$pattern$incoming$pattern
+save_tsv(res$cell, "supp_table12_nmf_incoming_cells.tsv")
+save_tsv(res$signaling, "supp_table12_nmf_incoming_signaling.tsv")
+```
+
+```{r supp_table13, eval=FALSE}
+# Supplementary Table 13: NMF outgoing patterns, CT
+# Source: NMF as in Discovery/cellchat_discovery_CT.Rmd (identifyCommunicationPatterns, k = 6)
+
+# NMF contributions per pattern
+library(CellChat)
+library(NMF)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_CT.Rdata"))
+obj <- identifyCommunicationPatterns(cellchat_CT, pattern = "outgoing", k = 6, slot.name = "netP", heatmap.show = FALSE)
+res <- obj@netP$pattern$outgoing$pattern
+save_tsv(res$cell, "supp_table13_nmf_outgoing_cells.tsv")
+save_tsv(res$signaling, "supp_table13_nmf_outgoing_signaling.tsv")
+```
+
+```{r supp_table14, eval=FALSE}
+# Supplementary Table 14: NMF incoming patterns, CT
+# Source: NMF as in Discovery/cellchat_discovery_CT.Rmd (identifyCommunicationPatterns, k = 4)
+
+# NMF contributions per pattern
+library(CellChat)
+library(NMF)
+work_dir <- disc_dir
+load(paste0(work_dir, "cellchat_CT.Rdata"))
+obj <- identifyCommunicationPatterns(cellchat_CT, pattern = "incoming", k = 4, slot.name = "netP", heatmap.show = FALSE)
+res <- obj@netP$pattern$incoming$pattern
+save_tsv(res$cell, "supp_table14_nmf_incoming_cells.tsv")
+save_tsv(res$signaling, "supp_table14_nmf_incoming_signaling.tsv")
+```
+
+```{r st11_14}
+createDT(head(data.table::fread("../output/tables/supp_table11_nmf_outgoing_cells.tsv"), 1000), caption = "supp_table11_nmf_outgoing_cells.tsv")
+createDT(head(data.table::fread("../output/tables/supp_table11_nmf_outgoing_signaling.tsv"), 1000), caption = "supp_table11_nmf_outgoing_signaling.tsv")
+createDT(head(data.table::fread("../output/tables/supp_table12_nmf_incoming_cells.tsv"), 1000), caption = "supp_table12_nmf_incoming_cells.tsv")
+createDT(head(data.table::fread("../output/tables/supp_table12_nmf_incoming_signaling.tsv"), 1000), caption = "supp_table12_nmf_incoming_signaling.tsv")
+createDT(head(data.table::fread("../output/tables/supp_table13_nmf_outgoing_cells.tsv"), 1000), caption = "supp_table13_nmf_outgoing_cells.tsv")
+createDT(head(data.table::fread("../output/tables/supp_table13_nmf_outgoing_signaling.tsv"), 1000), caption = "supp_table13_nmf_outgoing_signaling.tsv")
+createDT(head(data.table::fread("../output/tables/supp_table14_nmf_incoming_cells.tsv"), 1000), caption = "supp_table14_nmf_incoming_cells.tsv")
+createDT(head(data.table::fread("../output/tables/supp_table14_nmf_incoming_signaling.tsv"), 1000), caption = "supp_table14_nmf_incoming_signaling.tsv")
+```
+
+## Figure 3
+
+```{r fig3, eval=FALSE}
+local({
+# Figure 3 and Supplementary Figure S8: AD vs CT networks.
+# Figure 3 panels: a) AD fraction and AD/CT nuclei per state; b) AD - CT outgoing and incoming
+# interaction strength per state; c) relative information flow per pathway with -log10 P; d) pathways found in one group
+# only, with their sender and receiver states (full list in Supplementary Table 22); e) AD - CT change for every
+# sender -> receiver pair; f) pathways grouped by similarity of sender-receiver profiles.
+# fig3.pdf has one panel per page, including the two AD - CT heatmaps of Supplementary Figure S8.
+# Inputs: discovery Seurat object, AD/CT CellChat objects (Discovery/cellchat_discovery_ADvsCT.Rmd)
+# Output: fig3.pdf
+
+library(CellChat)
+library(Seurat)
+library(ComplexHeatmap)
+library(circlize)
+library(scales)
+work_dir <- disc_dir
+
+# a) AD fraction and AD/CT nuclei per state
+seurat_obj_437p <- load_seurat_with_pheno()
+
+STATE_COL <- "state"
+GROUP_COL <- "ad_reagan"
+DONOR_COL <- "projid"
+
+# Donor, AD/CT group and state of every nucleus
+md_all <- seurat_obj_437p@meta.data[, c(DONOR_COL, GROUP_COL, STATE_COL)]
+colnames(md_all) <- c(".donor", ".grp", ".state")
+md_all$.barcode <- rownames(seurat_obj_437p@meta.data)
+md_all$.grp   <- factor(ifelse(as.logical(md_all$.grp), "AD", "CT"), levels = c("CT", "AD"))
+md_all$.state <- droplevels(factor(md_all$.state))
+md_all$.donor <- as.character(md_all$.donor)
+md_all <- md_all[!is.na(md_all$.grp) & !is.na(md_all$.state), ]
+
+comp_tab <- md_all %>%
+  group_by(.state) %>%
+  summarise(
+    n_total   = n(),
+    n_AD      = sum(.grp == "AD"),
+    n_CT      = sum(.grp == "CT"),
+    pct_AD    = n_AD / n_total,
+    pct_CT    = n_CT / n_total,
+    n_min     = pmin(n_AD, n_CT),                    # effective N for comparison
+    log2_ratio = log2((n_AD + 0.5) / (n_CT + 0.5)),  # pseudocount
+    .groups   = "drop"
+  ) %>%
+  arrange(desc(pct_AD))
+
+pct_cells_from_AD = max(table(md_all$.grp))/sum(table(md_all$.grp))
+
+# AD fraction per state; the dashed line is the share of all nuclei from AD donors
+p1 <- ggplot(comp_tab, aes(x = pct_AD, y = reorder(.state, pct_AD))) +
+  geom_col(fill = "#1D9E75") +
+  geom_vline(xintercept = pct_cells_from_AD, linetype = "dashed") +
+  annotate("label", x = pct_cells_from_AD, y = 1.5, hjust = 1.03, size = 2.6,
+           label = sprintf("all nuclei: %.0f%% AD", 100 * pct_cells_from_AD)) +
+  labs(x = "Fraction of nuclei from AD donors", y = NULL, title = "AD fraction per state") + theme_bw()
+
+# AD and CT nuclei per state, log scale so rare states are visible
+count_long <- comp_tab %>%
+  select(.state, n_AD, n_CT) %>%
+  tidyr::pivot_longer(c(n_AD, n_CT), names_to = "group", values_to = "n") %>%
+  mutate(group = ifelse(group == "n_AD", "AD", "CT"))
+
+p2 <- ggplot(count_long, aes(x = n, y = reorder(.state, comp_tab$pct_AD[match(.state, comp_tab$.state)]), colour = group)) +
+  geom_point() + scale_x_log10() + scale_colour_manual(values = c(AD = "#D85A30", CT = "#378ADD")) +
+  labs(x = "Cell count (log scale)", y = NULL, title = "AD vs CT nuclei per state") + theme_bw()
+
+library(patchwork)
+p_ab <- p1 + p2
+
+# AD/CT objects written by Discovery/cellchat_discovery_ADvsCT.Rmd
+load(paste0(work_dir, "cellchat_object.list_AD_CT.RData")) # object.list
+load(paste0(work_dir, "cellchat_merged_AD_CT.RData"))      # cellchat
+
+# b) Outgoing and incoming interaction strength per state, AD - CT
+num.link <- sapply(object.list, function(x) {rowSums(x@net$count) + colSums(x@net$count)-diag(x@net$count)})
+weight.MinMax <- c(min(num.link), max(num.link)) # control the dot size in the different datasets
+
+gg <- list()
+for (i in 1:length(object.list)) {
+  gg[[i]] <- netAnalysis_signalingRole_scatter(object.list[[i]], title = names(object.list)[i], weight.MinMax = weight.MinMax)
+}
+
+# x and y of netAnalysis_signalingRole_scatter are each state's outgoing and incoming interaction strength
+role <- setNames(lapply(gg, function(p) p$data[, c("labels", "x", "y")]), names(object.list))
+d_c <- merge(role$AD, role$CT, by = "labels", suffixes = c("_AD", "_CT")) %>%
+  transmute(state = labels, Outgoing = x_AD - x_CT, Incoming = y_AD - y_CT) %>%
+  mutate(state = reorder(state, Outgoing)) %>%                   # sorted by the change in outgoing strength
+  pivot_longer(c(Outgoing, Incoming), names_to = "role", values_to = "diff") %>%
+  mutate(role = factor(role, c("Outgoing", "Incoming")), higher = ifelse(diff > 0, "AD", "CT"),
+         unreliable = state == "Mic.11")  # Mic.11 has too few control nuclei (most from one donor)
+p_c <- ggplot(d_c, aes(x = diff, y = state, fill = higher, alpha = unreliable)) +
+  geom_col() +
+  scale_alpha_manual(values = c(`FALSE` = 1, `TRUE` = 0.35), guide = "none") +
+  geom_vline(xintercept = 0) +
+  facet_wrap(~ role, nrow = 1) +
+  scale_fill_manual(values = ad_ct_cols, name = "Higher in") +
+  labs(x = "Interaction strength, AD - CT", y = NULL, title = "Change in interaction strength per state",
+       caption = "Mic.11 (faded) is not interpretable in controls (47 control nuclei, 36 from one donor)") +
+  theme_bw()
+
+# Differential number of interactions and strength (red = higher in AD), used by e) and Supplementary Figure S8
+h1 <- netVisual_heatmap(cellchat, measure = "count")
+h2 <- netVisual_heatmap(cellchat, measure = "weight")
+# Both heatmaps are named "Relative values", so h1 + h2 drew only the count legend; rename h2 to keep its own scale
+h2@name <- "Relative strength"
+h2@matrix_color_mapping@name <- "Relative strength" # legends are grouped by this name, so it must differ too
+
+# e) AD - CT change for all sender -> receiver pairs: colour = change in interaction strength, dot size = change in the
+# number of interactions. Mic.11 is faded (not interpretable in controls, as in panel b) and left out of the colour
+# scale; states in natural order.
+delta_bubble <- function(m_count, m_weight) {
+  long <- function(m, v) setNames(as.data.frame(as.table(m), stringsAsFactors = FALSE), c("source", "target", v))
+  d <- merge(long(m_count, "d_count"), long(m_weight, "d_weight"))
+  d$mic11 <- d$source == "Mic.11" | d$target == "Mic.11"
+  lim <- max(abs(d$d_weight[!d$mic11]))
+  d$source <- factor(d$source, levels = rev(state_levels)); d$target <- factor(d$target, levels = state_levels)
+  ggplot(d, aes(target, source, size = abs(d_count), colour = d_weight, alpha = mic11)) + geom_point() +
+    scale_alpha_manual(values = c(`FALSE` = 1, `TRUE` = 0.35), guide = "none") +
+    scale_colour_gradient2(low = "#2166AC", mid = "grey90", high = "#B2182B", limits = c(-lim, lim), oob = scales::squish,
+                           name = "Change in strength") +
+    labs(x = "Receiver", y = "Sender", size = "Change in number", title = "AD - CT, all sender -> receiver pairs") +
+    theme_bw() + theme(axis.text.x = element_text(angle = 90, hjust = 1))
+}
+p_d <- delta_bubble(h1@matrix, h2@matrix)
+
+# Supplementary Figure S8: the two AD - CT heatmaps in natural state order, with the total absolute change per receiver
+# on top and per sender on the right
+delta_heatmap <- function(m, name, title) {
+  ord <- natural_order(rownames(m)); m <- m[ord, ord]; lim <- max(abs(m), na.rm = TRUE)
+  Heatmap(m, name = name, col = circlize::colorRamp2(c(-lim, 0, lim), c("#2166AC", "white", "#B2182B")), na_col = "grey90",
+          cluster_rows = FALSE, cluster_columns = FALSE, column_title = title, row_title = "Sender",
+          top_annotation = HeatmapAnnotation(in_sum = anno_barplot(colSums(abs(m), na.rm = TRUE)), show_annotation_name = FALSE),
+          right_annotation = rowAnnotation(out_sum = anno_barplot(rowSums(abs(m), na.rm = TRUE)), show_annotation_name = FALSE))
+}
+
+# c) Relative information flow per pathway (CellChat's Wilcoxon test) with -log10 P
+cols <- ad_ct_cols
+p <- rankNet(
+  cellchat,
+  mode = "comparison",
+  measure = "weight",
+  stacked = TRUE,
+  do.stat = TRUE,
+  color.use = cols,
+  cutoff.pvalue = 0.05
+)
+
+# Relative flow per pathway (rows sum to 1) and -log10 P
+df <- p$data
+
+library(tidyr)
+library(tibble)
+
+df_mat = df %>%
+  select(name, group, contribution) %>%
+  pivot_wider(names_from = group, values_from = contribution, values_fill = 0) %>%
+  column_to_rownames("name")
+df_mat = df_mat / rowSums(df_mat)
+df_mat = df_mat[,names(cols)]
+
+df_p = df %>%
+  select(name, pvalues) %>%
+  mutate(pvalues = -log10(pvalues)) %>%
+  group_by(name) %>%
+  slice_max(pvalues, n = 1, with_ties = F) %>%
+  ungroup() %>%
+  column_to_rownames("name")
+
+# Pathways with flow in one group only (relative flow 0 in the other; P = 0 by construction) stay in panel c and are
+# detailed in panel d with their sender and receiver states
+one_group <- rownames(df_mat)[df_mat$AD == 0 | df_mat$CT == 0]
+df_mat_all <- df_mat
+
+# Pathway label colours as in rankNet (tolerance 0.05): the group with the higher relative flow when P < 0.05, black otherwise
+colors.text <- ifelse(df$contribution.relative.1 < 0.95 & df$pvalues < 0.05, cols[2],
+                      ifelse(df$contribution.relative.1 > 1.05 & df$pvalues < 0.05, cols[1], "black"))
+
+# Labelled pathways (in heatmap row order): the 10 with the lowest P plus five of interest
+labels2plot = df_p %>% slice_max(pvalues, n = 10, with_ties = F) %>% rownames()
+labels2plot = unique(c(
+  labels2plot,
+  c("ApoE","Cholesterol","Glutamate","APP","SPP1")
+))
+labels_match = inner_join(data.frame(feature = rownames(df_p)), data.frame(feature = labels2plot), by = "feature")
+
+# Row indices and colours of the labelled pathways
+label_indices <- which(rownames(df_p) %in% labels_match$feature)
+# colors.text has one entry per pathway x group row of df; keep one per pathway and index it by name
+colors_by_pathway <- setNames(colors.text, as.character(df$name))[!duplicated(as.character(df$name))]
+label_colors <- unname(colors_by_pathway[rownames(df_p)[label_indices]])
+
+# Stacked bars of relative flow (AD, CT) next to a -log10 P column, with the labelled pathways marked on the right
+max_p_noInf = max(df_p$pvalues[is.finite(df_p$pvalues)], na.rm = T)
+ht_list = rowAnnotation("Relative information flow" = anno_barplot(df_mat, bar_width = 1, gp = gpar(fill = cols, col = NA),
+                                                                   width = unit(6, "cm"))) +
+  Heatmap(df_p, name = "-log10 P", col = colorRamp2(c(0, max_p_noInf), c("white", "red")), cluster_rows = FALSE,
+          cluster_columns = FALSE, show_column_names = FALSE, show_row_names = FALSE, width = unit(4, "mm"),
+          right_annotation = rowAnnotation(foo = anno_mark(at = label_indices, labels = labels_match$feature,
+                                                           labels_gp = gpar(col = label_colors))))
+lgd_list = list(Legend(labels = c("AD", "CT"), title = "Group", legend_gp = gpar(fill = cols)))
+
+# d) Pathways in one group only. Sender and receiver states = distinct sources and targets of the pathway's links
+# (subsetCommunication, P < 0.05) in the group where it is found.
+comm <- lapply(object.list, subsetCommunication)
+d_g2 <- data.frame(pathway = one_group, group = ifelse(df_mat_all[one_group, "AD"] > 0, "AD", "CT"))
+d_g2$Senders <- mapply(function(p, g) n_distinct(comm[[g]]$source[comm[[g]]$pathway_name == p]), d_g2$pathway, d_g2$group)
+d_g2$Receivers <- mapply(function(p, g) n_distinct(comm[[g]]$target[comm[[g]]$pathway_name == p]), d_g2$pathway, d_g2$group)
+# name the state when a pathway has a single sender or receiver (e.g. ICAM from Mic.15)
+only_one <- function(p, g, col) { x <- unique(comm[[g]][[col]][comm[[g]]$pathway_name == p]); if (length(x) == 1) as.character(x) else NA }
+d_g2$Sender_name <- mapply(only_one, d_g2$pathway, d_g2$group, "source")
+d_g2$Receiver_name <- mapply(only_one, d_g2$pathway, d_g2$group, "target")
+p_g2 <- d_g2 %>%
+  mutate(pathway = reorder(pathway, Senders + Receivers)) %>%
+  pivot_longer(c(Senders, Receivers), names_to = "role", values_to = "n") %>%
+  mutate(role = factor(role, c("Senders", "Receivers")),
+         name = ifelse(role == "Senders", Sender_name, Receiver_name),
+         lab = ifelse(is.na(name), as.character(n), paste0(n, " (", name, ")"))) %>%
+  ggplot(aes(x = role, y = pathway, fill = group)) +
+  geom_tile(alpha = 0.3) + geom_text(aes(label = lab)) +
+  facet_grid(group ~ ., scales = "free_y", space = "free_y") +
+  scale_fill_manual(values = ad_ct_cols) +
+  labs(x = "Number of states", y = NULL, title = "Pathways found in one group only") + theme_bw()
+
+# One panel per page
+pdf(out_file("fig3.pdf"), width = 10, height = 6)
+print(p_ab)
+print(p_c)
+draw(delta_heatmap(h1@matrix, "Change in number", "Differential number of interactions") +
+       delta_heatmap(h2@matrix, "Change in strength", "Differential interaction strength"))  # Supplementary Figure S8
+draw(ht_list, annotation_legend_list = lgd_list)
+print(p_g2)
+# f) Pathways grouped by similarity of sender-receiver profiles
+print(p_h <- netVisual_embeddingPairwise(cellchat,
+                            type = "functional",
+                            label.size = 2,
+                            do.label = T,
+                            show.legend = T,
+                            show.axes = T))
+print(p_d)
+dev.off()
+})
+```
+
+## Supplementary Table 15
+
+Signaling pathways in AD and CT.
+
+```{r supp_table15, eval=FALSE}
+# Supplementary Table 15: every signaling pathway of the AD vs CT comparison (Figure 3c) with its relative information flow,
+# paired Wilcoxon P, whether it is inferred in both groups or in one only, and its sending and receiving myeloid
+# populations in each group (Figure 3d shows the one-group pathways).
+# Inputs: merged AD/CT CellChat object (rankNet, as in the fig3 chunk) and Supplementary Tables 9-10 (significant AD
+# and CT communications).
+suppressPackageStartupMessages({ library(dplyr); library(CellChat) })
+load(paste0(disc_dir, "cellchat_merged_AD_CT.RData"))  # cellchat
+# Relative flow (rows sum to 1) and P per pathway, computed as for Figure 3c
+df <- rankNet(cellchat, mode = "comparison", measure = "weight", stacked = TRUE, do.stat = TRUE,
+              color.use = ad_ct_cols, cutoff.pvalue = 0.05)$data
+flow <- df %>% select(name, group, contribution) %>%
+  tidyr::pivot_wider(names_from = group, values_from = contribution, values_fill = 0) %>%
+  tibble::column_to_rownames("name")
+flow <- flow / rowSums(flow)
+flow <- flow[, names(ad_ct_cols)]
+pvals <- df %>% group_by(name) %>% slice_min(pvalues, n = 1, with_ties = FALSE) %>% ungroup() %>%
+  { setNames(.$pvalues, .$name) }
+comm <- list(AD = read_table("supp_table09_cellchat_AD.tsv"),
+             CT = read_table("supp_table10_cellchat_CT.tsv"))
+ord <- function(x) x[order(match(x, state_levels))]
+roles <- function(g, p) {
+  x <- comm[[g]][comm[[g]]$pathway_name == p, ]
+  s <- ord(unique(x$source)); r <- ord(unique(x$target))
+  c(links = nrow(x), n_senders = length(s), n_receivers = length(r),
+    senders = paste(s, collapse = ", "), receivers = paste(r, collapse = ", "))
+}
+tab <- data.frame(pathway = rownames(flow), relative_flow_AD = flow$AD, relative_flow_CT = flow$CT,
+                  P = as.numeric(pvals[rownames(flow)])) %>%
+  mutate(inferred_in = case_when(relative_flow_CT == 0 ~ "AD only", relative_flow_AD == 0 ~ "CT only", TRUE ~ "both"),
+         P = ifelse(inferred_in == "both", P, NA),  # rankNet gives P = 0 by construction when one group has no flow
+         higher_in = case_when(inferred_in != "both" ~ sub(" only", "", inferred_in),
+                               P < 0.05 & relative_flow_AD > 0.5 ~ "AD", P < 0.05 ~ "CT", TRUE ~ "no difference"))
+for (g in c("AD", "CT")) {
+  m <- t(sapply(tab$pathway, function(p) roles(g, p)))
+  for (k in colnames(m)) tab[[paste0(k, "_", g)]] <- if (k %in% c("senders", "receivers")) m[, k] else as.integer(m[, k])
+}
+tab <- tab %>% arrange(factor(inferred_in, c("AD only", "CT only", "both")), P, pathway)
+save_tsv(tab, "supp_table15_pathways_AD_CT.tsv")
+```
+
+```{r st15}
+createDT(head(data.table::fread("../output/tables/supp_table15_pathways_AD_CT.tsv"), 1000), caption = "supp_table15_pathways_AD_CT.tsv")
+```
+
+## Supplementary Figure S8
+
+Drawn by the `fig3` chunk (the two AD - CT heatmaps in `fig3.pdf`).
+
+## Supplementary Figure S9
+
+The `supp_fig09` chunk makes Supplementary Figures S9 and S10.
+
+```{r supp_fig09, eval=FALSE}
+# Supplementary Figures S9-S10: NMF river plots of the CT (a) and AD (b) networks, outgoing patterns left and incoming
+# right as in Figure 2c, with the pattern names of the Results.
+# Inputs: the CT and AD CellChat objects with their NMF patterns (Discovery/cellchat_discovery_CT.Rmd, _AD.Rmd)
+# Output: supp_fig09.pdf (S9 on page 1, S10 on page 2)
+
+library(CellChat)
+library(ggalluvial)
+work_dir <- disc_dir
+
+# Outgoing patterns of CT
+load(paste0(work_dir, "cellchat_CT.Rdata"))
+
+pattern = "outgoing"
+pattern_colors_out = c(
+  "Pattern 1" = "#8DD3C7",
+  "Pattern 2" = "#FFFFB3",
+  "Pattern 3" = "#BEBADA",
+  "Pattern 4" = "#FB8072",
+  "Pattern 5" = "deepskyblue3",
+  "Pattern 6" = "darkgoldenrod2"
+)
+res_out = alluvial_wrapper(cellchat_CT, 
+                           pattern_name = "outgoing", 
+                           slot_name = "netP",
+                           pattern_color_map = pattern_colors_out,
+                           cellGroup_order = NULL,
+                           pattern_order = NULL,
+                           signal_order = NULL,
+                           cutoff_value = 0.4)
+res_out_CT <- res_out
+
+# Outgoing patterns of AD, with the state and pathway order of CT
+load(paste0(work_dir, "cellchat_AD.Rdata"))
+
+pattern = "outgoing"
+pattern_colors_out = c(
+  "Pattern 1" = "#8DD3C7",
+  "Pattern 2" = "#FFFFB3",
+  "Pattern 3" = "#BEBADA",
+  "Pattern 4" = "#FB8072"
+)
+res_out = alluvial_wrapper(cellchat_AD, 
+                           pattern_name = "outgoing", 
+                           slot_name = "netP",
+                           pattern_color_map = pattern_colors_out,
+                           cellGroup_order = res_out_CT$cellGroup_order,
+                           pattern_order = NULL,
+                           signal_order = res_out_CT$signal_order,
+                           cutoff_value = 0.4)
+res_out_AD <- res_out
+
+# Incoming patterns: colours as in Figure 2d, CT order reused for AD
+pattern_colors_in <- c("Pattern 1" = "#80B1D3", "Pattern 2" = "#FDB462", "Pattern 3" = "#BC80BD", "Pattern 4" = "#FCCDE5")
+res_in_CT <- alluvial_wrapper(cellchat_CT, pattern_name = "incoming", slot_name = "netP", pattern_color_map = pattern_colors_in,
+                              cellGroup_order = NULL, pattern_order = NULL, signal_order = NULL, cutoff_value = 0.4)
+res_in_AD <- alluvial_wrapper(cellchat_AD, pattern_name = "incoming", slot_name = "netP", pattern_color_map = pattern_colors_in,
+                              cellGroup_order = res_in_CT$cellGroup_order, pattern_order = NULL,
+                              signal_order = res_in_CT$signal_order, cutoff_value = 0.4)
+
+# Figure 2c style (river_mirrored): one plot per network, outgoing left, incoming right; population order of CT
+# outgoing, pathways grouped by each network's own patterns
+own_order <- function(obj, dirn, cols) alluvial_wrapper(obj, pattern_name = dirn, slot_name = "netP", pattern_color_map = cols,
+                                                         cellGroup_order = NULL, pattern_order = NULL, signal_order = NULL, cutoff_value = 0.4)$signal_order
+side <- function(obj, dirn, cols, names) { p <- obj@netP$pattern[[dirn]]$pattern
+  list(cell = p$cell, signaling = p$signaling, cols = cols, names = names, sig_order = own_order(obj, dirn, cols)) }
+riv <- function(obj, g, cols_o) river_mirrored(out = side(obj, "outgoing", cols_o, pattern_names[[g]]$outgoing),
+  inc = side(obj, "incoming", pattern_colors_in, pattern_names[[g]]$incoming), cell_order = res_out_CT$cellGroup_order,
+  title = sprintf("Inferred communication patterns of myeloid populations, %s network", g))
+
+cols_ct <- c("Pattern 1" = "#8DD3C7", "Pattern 2" = "#FFFFB3", "Pattern 3" = "#BEBADA", "Pattern 4" = "#FB8072", "Pattern 5" = "deepskyblue3", "Pattern 6" = "darkgoldenrod2")
+
+# One network per page (CT, AD)
+cairo_pdf(out_file("supp_fig09.pdf"), width = 9.45, height = 7.8)
+print(riv(cellchat_CT, "CT", cols_ct)); print(riv(cellchat_AD, "AD", cols_ct[1:4]))
+invisible(dev.off())
+```
+
+## Supplementary Figure S10
+
+Drawn by the `supp_fig09` chunk (page 2 of `supp_fig09.pdf`).
+
+## Supplementary Figure S11
+
+```{r supp_fig11, eval=FALSE}
+# Supplementary Figure S11: outgoing signaling strength per pathway and state, CT vs AD (union of the pathways of both)
+# Input: the AD/CT CellChat objects (Discovery/cellchat_discovery_ADvsCT.Rmd)
+# Output: supp_fig11.pdf and supp_fig11_bars.csv (bar values of the heatmaps)
+
+library(CellChat)
+library(ComplexHeatmap)
+work_dir <- disc_dir
+cols <- ad_ct_cols
+# AD/CT objects written by Discovery/cellchat_discovery_ADvsCT.Rmd
+load(paste0(work_dir, "cellchat_object.list_AD_CT.RData")) # object.list
+load(paste0(work_dir, "cellchat_merged_AD_CT.RData"))      # cellchat
+pdf(out_file("supp_fig11.pdf"), width = 7.5, height = 11)
+
+i = 1
+# Pathways identified in either network
+pathway.union <- union(object.list[[i]]@netP$pathways, object.list[[i+1]]@netP$pathways)
+
+ht1 = netAnalysis_signalingRole_heatmap(object.list[[i]], 
+                                        pattern = "outgoing", 
+                                        signaling = pathway.union, 
+                                        title = names(object.list)[i], 
+                                        width = 6, 
+                                        height = 23) # room for 79 pathway rows at 8 pt
+
+ht2 = netAnalysis_signalingRole_heatmap(object.list[[i+1]], 
+                                        pattern = "outgoing", 
+                                        signaling = pathway.union, 
+                                        title = names(object.list)[i+1], 
+                                        width = 6, 
+                                        height = 23)
+
+ht1 <- order_states(ht1, rows = FALSE); ht2 <- order_states(ht2, rows = FALSE)  # states in natural order
+draw(ht1 + ht2, ht_gap = unit(0.5, "cm"))
+dev.off()
+
+f <- out_file(file.path("data", "supp_fig11_bars.csv"))
+write.csv(rbind(role_bars(ht1, 0), role_bars(ht2, 1)), f, row.names = FALSE)
+```
+
+## Supplementary Figure S13
+
+```{r supp_fig13, eval=FALSE}
+# Supplementary Figure S13: relative (stacked) and absolute information flow per pathway, CT vs AD (CellChat's
+# Wilcoxon test, P < 0.05 colours a pathway label by the network where it is enriched).
+# Input: the merged AD/CT CellChat object (Discovery/cellchat_discovery_ADvsCT.Rmd)
+# Output: supp_fig13.pdf
+
+library(CellChat)
+library(ComplexHeatmap)
+work_dir <- disc_dir
+# rankNet colours the pathway labels by dataset position (color.use[1] = dataset 1 = CT), so the colours go in that order
+cols <- ad_ct_cols[c("CT", "AD")]
+# AD/CT objects written by Discovery/cellchat_discovery_ADvsCT.Rmd
+load(paste0(work_dir, "cellchat_object.list_AD_CT.RData")) # object.list
+load(paste0(work_dir, "cellchat_merged_AD_CT.RData"))      # cellchat
+
+sb1 <- rankNet(cellchat, 
+               mode = "comparison", 
+               measure = "weight", 
+               sources.use = NULL, 
+               targets.use = NULL, 
+               stacked = T, 
+               do.stat = TRUE,
+               color.use = cols,
+               cutoff.pvalue = 0.05)
+
+sb2 <- rankNet(cellchat, 
+               mode = "comparison", 
+               measure = "weight", 
+               sources.use = NULL, 
+               targets.use = NULL, 
+               stacked = F, 
+               do.stat = TRUE, 
+               color.use = cols,
+               cutoff.pvalue = 0.05)
+
+pdf(out_file("supp_fig13.pdf"), width = 10, height = 12)
+print(sb1 + sb2)
+dev.off()
+```
+
+## Supplementary Figure S14
+
+```{r supp_fig14, eval=FALSE}
+# Supplementary Figure S14: incoming signaling strength per pathway and state, CT vs AD (union of the pathways of both)
+# Input: the AD/CT CellChat objects (Discovery/cellchat_discovery_ADvsCT.Rmd)
+# Output: supp_fig14.pdf and supp_fig14_bars.csv (bar values of the heatmaps)
+
+library(CellChat)
+library(ComplexHeatmap)
+work_dir <- disc_dir
+cols <- ad_ct_cols
+# AD/CT objects written by Discovery/cellchat_discovery_ADvsCT.Rmd
+load(paste0(work_dir, "cellchat_object.list_AD_CT.RData")) # object.list
+load(paste0(work_dir, "cellchat_merged_AD_CT.RData"))      # cellchat
+pdf(out_file("supp_fig14.pdf"), width = 7.5, height = 11)
+
+i = 1
+# Pathways identified in either network
+pathway.union <- union(object.list[[i]]@netP$pathways, object.list[[i+1]]@netP$pathways)
+
+ht1 = netAnalysis_signalingRole_heatmap(object.list[[i]], 
+                                        pattern = "incoming", 
+                                        signaling = pathway.union, 
+                                        title = names(object.list)[i], 
+                                        width = 6, 
+                                        height = 23) # room for 79 pathway rows at 8 pt
+
+ht2 = netAnalysis_signalingRole_heatmap(object.list[[i+1]], 
+                                        pattern = "incoming", 
+                                        signaling = pathway.union, 
+                                        title = names(object.list)[i+1], 
+                                        width = 6, 
+                                        height = 23)
+
+ht1 <- order_states(ht1, rows = FALSE); ht2 <- order_states(ht2, rows = FALSE)  # states in natural order
+draw(ht1 + ht2, ht_gap = unit(0.5, "cm"))
+dev.off()
+
+f <- out_file(file.path("data", "supp_fig14_bars.csv"))
+write.csv(rbind(role_bars(ht1, 0), role_bars(ht2, 1)), f, row.names = FALSE)
 ```
 
