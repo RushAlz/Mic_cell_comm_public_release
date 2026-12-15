@@ -1,19 +1,27 @@
 *.rds
+*.RDS
 *.Rdata
-*.pdf
-*.Pdf
 *.RData
+*.pdf
 *.xls
 *.xlsx
 *.txt
 *.tsv
-*.tiff
-*.gz
-*.mat
-*.m
 *.csv
-*.rtf
+!Spatial/negative_controls/*.csv
+*.gz
+!Spatial/geomx_thinned/*.csv.gz
+*.tiff
 *.Rproj
 .Rproj.user
 .Rhistory
+.DS_Store
 
+# Local data and generated outputs (not distributed)
+/data
+/output
+**/work
+**/results
+MultiNicheNet/data
+Spatial/data
+Spatial/sections.tsv
