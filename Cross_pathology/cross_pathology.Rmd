@@ -1,0 +1,283 @@
+---
+title: "Myeloid cell-cell communication analysis"
+subtitle: "Comparison with other neurodegenerative diseases (Supplementary Figure S24)"
+author:  |
+ | Loren dos Santos
+ | Federal University of Parana
+ | Curitiba, PR, Brazil
+ |
+ | Katia Lopes
+ | Rush Alzheimer's Disease Center
+ | Chicago, IL, USA
+ |
+ | Ricardo Vialle
+ | Rush Alzheimer's Disease Center
+ | Chicago, IL, USA
+date: "`r Sys.Date()`"
+output:
+ rmarkdown::html_document:
+   theme: united
+   highlight: tango
+   code_folding: hide
+   toc: true
+   toc_float: true
+   df_print: paged
+   smooth_scroll: true
+   number_sections: false
+   self_contained: true
+---
+
+```{r setup, echo=FALSE}
+knitr::opts_chunk$set(warning = FALSE, message = FALSE, fig.align = "center")
+R <- "results/"
+```
+```{js zoom-jquery, echo = FALSE}
+ $(document).ready(function() {
+    $('body').prepend('<div class=\"zoomDiv\"><img src=\"\" class=\"zoomImg\"></div>');
+    $('img:not(.zoomImg)').click(function() {
+      $('.zoomImg').attr('src', $(this).attr('src')).css({width: '100%'});
+      $('.zoomDiv').css({opacity: '1', width: 'auto', border: '1px solid white', borderRadius: '5px', position: 'fixed', top: '50%', left: '50%', marginRight: '-50%', transform: 'translate(-50%, -50%)', boxShadow: '0px 0px 50px #888888', zIndex: '50', overflow: 'auto', maxHeight: '100%'});
+    });
+    $('img.zoomImg').click(function() {
+      $('.zoomDiv').css({opacity: '0', width: '0%'});
+    });
+  });
+```
+
+```{r Helper Functions, echo = FALSE}
+createDT <- function(DF, caption="", scrollY=500){
+  data <- DT::datatable(DF, caption=caption,
+    extensions =  'Buttons',
+    options = list( dom = 'Bfrtip',
+                    buttons = c('copy', 'csv', 'excel', 'pdf', 'print'),
+                    scrollY = scrollY, scrollX=T, scrollCollapse = T, paging = F,
+                      columnDefs = list(list(className = 'dt-center', targets = "_all"))
+    )
+  )
+   return(data)
+}
+```
+
+# Data input
+Are the ligands and receptors of the supported interactions, and the microglial state programs, changed in AD only,
+or across neurological diseases? Data: the human myeloid atlas of Chhatbar et al. 2026 (Zenodo
+10.5281/zenodo.16938034, `Human_Myeloid_atlas_v2.RDS` in `work/`). Microglia are pseudobulked per
+donor x region x condition (>= 30 cells), and each condition is compared with controls with limma
+(log2CPM ~ condition + region).
+
+The chunks named `*_run` are not evaluated when the report is knitted (they need the atlas); the saved results in
+`results/` are read.
+
+Microglia pseudobulks per donor x region x condition (sum of the counts), filtered and normalized (edgeR TMM, log2 CPM):
+
+```{r pseudobulks_run, eval=F}
+suppressMessages({
+  library(Seurat)
+  library(Matrix)
+  library(edgeR)
+  library(limma)
+})
+W <- "work/"
+R <- "results/"
+dir.create(R, showWarnings = FALSE)
+
+s <- readRDS(paste0(W, "Human_Myeloid_atlas_v2.RDS"))
+m <- s@meta.data
+m$cond <- sub("_Disease$|_Control$", "", m$Disease.condition)
+keep <- m$Subclass_label_final == "Microglia"
+m <- m[keep, ]
+C <- GetAssayData(s, assay = "RNA", layer = "counts")[, rownames(m)]
+rm(s)
+gc()
+m$pb <- paste(m$Subject_ID, m$Region, m$cond, sep = "|")
+n <- table(m$pb)
+ok <- names(n)[n >= 30]
+m <- m[m$pb %in% ok, ]
+G <- sparse.model.matrix(~ 0 + factor(m$pb))
+colnames(G) <- sub("^factor\\(m\\$pb\\)", "", colnames(G))
+P <- C[, rownames(m)] %*% G
+info <- data.frame(pb = colnames(P), do.call(rbind, strsplit(colnames(P), "|", fixed = TRUE)))
+colnames(info)[2:4] <- c("donor", "region", "cond")
+info$n_cells <- as.integer(n[info$pb])
+y <- DGEList(P)
+y <- y[filterByExpr(y, group = info$cond), , keep.lib.sizes = FALSE]
+y <- calcNormFactors(y)
+lc <- cpm(y, log = TRUE, prior.count = 1)
+write.csv(info, paste0(R, "pseudobulks.csv"), row.names = FALSE)
+```
+
+Features: the L-R genes of the supported interactions, and the state program scores (mean of the z-scored log2 CPM of
+their genes):
+
+```{r features_run, eval=F}
+LR <- c("C3", "C3AR1", "ITGB2", "ITGAX", "ITGAM", "APOE", "TREM2", "SPP1", "CD44", "TGFB1", "TGFBR2", "CADM1", "JAM2",
+        "NAMPT", "ITGA5", "GAS6", "MERTK", "LGALS9", "MIF", "CD74")
+SETS <- list("Mic.11 (HSPH1, DNAJB1, NLRP1)" = c("HSPH1", "DNAJB1", "NLRP1"),
+             "Mic.12 (CPM)" = "CPM",
+             "Mic.13 (PTPRG, SPP1, TREM2)" = c("PTPRG", "SPP1", "TREM2"),
+             "Mic.12-13 (APOE, ADAM10, GPNMB)" = c("APOE", "ADAM10", "GPNMB"),
+             "Mic.15 (CD83, CCL3, CCL4)" = c("CD83", "CCL3", "CCL4"),
+             "Mic.16 (SERPINE1)" = "SERPINE1",
+             "Mic.2-5 homeostatic (CX3CR1, P2RY12)" = c("CX3CR1", "P2RY12"))
+z <- t(scale(t(lc)))
+sc <- t(sapply(SETS, function(g) colMeans(z[intersect(g, rownames(z)), , drop = FALSE])))
+feat <- rbind(lc[intersect(LR, rownames(lc)), ], sc)
+```
+
+Each condition vs controls, log2CPM ~ condition + region (limma, controls of all regions, robust eBayes):
+
+```{r effects_run, eval=F}
+info$region <- factor(info$region)
+info$cond <- relevel(factor(info$cond), "Control")
+conds <- setdiff(levels(info$cond), "Control")
+res <- list()
+for (cd in conds) {
+  i <- info$cond %in% c("Control", cd)
+  d <- droplevels(info[i, ])
+  X <- model.matrix(~ cond + region, d)
+  X <- X[, qr(X)$pivot[seq_len(qr(X)$rank)], drop = FALSE]  # drop regions confounded with condition
+  f <- eBayes(lmFit(feat[, i], X), robust = TRUE)
+  k <- grep("^cond", colnames(X))
+  if (!length(k)) next
+  tt <- topTable(f, coef = k, number = Inf, sort.by = "none")
+  res[[cd]] <- data.frame(feature = rownames(tt), condition = cd,
+                          n_donors = length(unique(d$donor[d$cond == cd])),
+                          n_control_donors = length(unique(d$donor[d$cond == "Control"])),
+                          regions = paste(sort(unique(as.character(d$region[d$cond == cd]))), collapse = ";"),
+                          estimate = tt$logFC, t = tt$t, P = tt$P.Value)
+}
+out <- do.call(rbind, res)
+out$FDR <- p.adjust(out$P, "BH")
+write.csv(out, paste0(R, "cross_pathology_effects.csv"), row.names = FALSE)
+```
+
+How AD-specific is the profile? Spearman correlation of the effect estimates (all features) between conditions with
+>= 4 donors, and, per feature, whether a non-AD condition shows an effect at least as large in the same direction:
+
+```{r specificity_run, eval=F}
+big <- unique(out$condition[out$n_donors >= 4])
+E <- reshape(out[out$condition %in% big, c("feature", "condition", "estimate")],
+             idvar = "feature", timevar = "condition", direction = "wide")
+rownames(E) <- E$feature
+E <- E[, -1]
+colnames(E) <- sub("^estimate\\.", "", colnames(E))
+write.csv(round(cor(E, method = "spearman"), 3), paste0(R, "cross_pathology_profile_correlation.csv"))
+
+ad <- grep("^AD", colnames(E))
+oth <- setdiff(seq_len(ncol(E)), ad)
+# Largest effect in another condition with the same sign as the mean AD effect (0 when none)
+max_same_dir <- function(v) {
+  a <- mean(v[ad])
+  o <- v[oth]
+  o <- o[sign(o) == sign(a)]
+  if (length(o)) max(abs(o)) * sign(a) else 0
+}
+spec <- data.frame(feature = rownames(E), AD_mean = rowMeans(E[, ad]), max_same_dir_other = apply(E, 1, max_same_dir))
+spec$larger_elsewhere <- abs(spec$max_same_dir_other) >= abs(spec$AD_mean)
+write.csv(spec, paste0(R, "cross_pathology_ad_specificity.csv"), row.names = FALSE)
+```
+
+# Pseudobulks
+Number of pseudobulks (donor x region) per condition:
+
+```{r pseudobulks}
+pb <- read.csv(paste0(R, "pseudobulks.csv"))
+cond <- as.data.frame(table(condition = pb$cond))
+createDT(cond)
+```
+
+# Effects per condition
+Each condition vs controls, for the L-R genes and the state program scores. Conditions with at least 4 donors are
+interpreted.
+
+```{r effects}
+eff <- read.csv(paste0(R, "cross_pathology_effects.csv"))
+createDT(eff[eff$n_donors >= 4, ])
+```
+
+# Correlation of the effect profiles between conditions
+Spearman correlation of the effect estimates over all features, between conditions with at least 4 donors.
+
+```{r correlation}
+C <- as.matrix(read.csv(paste0(R, "cross_pathology_profile_correlation.csv"), row.names = 1, check.names = FALSE))
+createDT(data.frame(condition = rownames(C), C, check.names = FALSE))
+```
+
+# AD specificity
+Per feature, the mean AD effect and the largest effect in the same direction in another condition.
+
+```{r specificity}
+createDT(read.csv(paste0(R, "cross_pathology_ad_specificity.csv")))
+```
+
+# Figures and tables
+Supplementary Figure S24. The eval=FALSE chunk builds it from `results/` and writes it to `../output/figures/`.
+
+```{r fig_setup, include=FALSE}
+source("../setup.R")
+```
+## Supplementary Figure S24
+
+```{r supp_fig24, eval=FALSE}
+local({
+# Supplementary Figure S24: microglia in other neurodegenerative diseases (Chhatbar et al. 2026 atlas).
+# Input:  results/cross_pathology_effects.csv (from the *_run chunks of Cross_pathology/cross_pathology.Rmd)
+# Output: supp_fig24.pdf
+
+CP <- "results/"
+r <- read.csv(paste0(CP, "cross_pathology_effects.csv"))
+r <- r[r$n_donors >= 4, ]
+# Effect matrix, features x conditions
+E <- tapply(r$estimate, r[c("feature", "condition")], `[`, 1)
+# Mic.11 is not shown, as in Figure 7b and Supplementary Figure S23
+r <- r[!startsWith(r$feature, "Mic.11 "), ]
+# Panel b: correlation over the rows of panel a
+C <- round(cor(E[!startsWith(rownames(E), "Mic.11 "), ], method = "spearman"), 3)
+
+COND <- c("AD_early", "AD_late", "AD_unspecified", "PD", "ALS", "MS", "FCD", "Hippocampal_Sclerosis")
+NAME <- c(AD_early = "AD early", AD_late = "AD late", AD_unspecified = "AD unspecified", PD = "PD", ALS = "ALS", MS = "MS",
+          FCD = "FCD", Hippocampal_Sclerosis = "Hippocampal sclerosis")
+nd <- tapply(r$n_donors, r$condition, `[`, 1)
+col_lab <- setNames(sprintf("%s (%d)", NAME, nd[COND]), COND)  # donors in brackets
+
+# Shared theme and fill scale of both panels
+t30 <- theme_bw(base_size = 8) + theme(panel.grid = element_blank(), legend.position = "bottom")
+fill30 <- function(lim, name) scale_fill_gradient2(low = "#2166ac", mid = "white", high = "#b2182b", limits = c(-lim, lim),
+                                                   oob = scales::squish, na.value = "white", name = name, guide = guide_colourbar(display = "rectangles"))
+
+# Panel a: state programs (top) and the ligand and receptor genes of the supported interactions (alphabetical)
+progs <- sort(unique(r$feature[startsWith(r$feature, "Mic.")]))
+genes <- sort(unique(r$feature[!startsWith(r$feature, "Mic.")]))
+r$kind <- factor(ifelse(startsWith(r$feature, "Mic."), "State programs", "L-R genes"), c("State programs", "L-R genes"))
+r$grp <- factor(ifelse(startsWith(r$condition, "AD"), "AD", "Other conditions"), c("AD", "Other conditions"))
+r$row <- factor(r$feature, rev(c(progs, genes)))
+s30a <- ggplot(r, aes(factor(condition, COND), row, fill = estimate)) + geom_tile(colour = "white") +
+  geom_text(aes(label = sprintf("%+.1f%s", estimate, ifelse(FDR < 0.05, "*", ""))), size = 2) +
+  facet_grid(kind ~ grp, scales = "free", space = "free") +
+  fill30(2, "log2FC vs controls (programs: z units)") + scale_x_discrete(labels = col_lab) +
+  labs(x = NULL, y = NULL, tag = "a",
+       title = "Microglia, disease vs control (Chhatbar et al. 2026; region-adjusted\ndonor pseudobulks; donors in brackets; *, FDR < 0.05)") +
+  t30 + theme(axis.text.x = element_text(angle = 40, hjust = 1))
+
+# Panel b: similarity of the disease effect profiles (Spearman rho over all rows of a); lower triangle, diagonal left out
+cd <- expand.grid(x = COND, y = COND, stringsAsFactors = FALSE)
+cd$rho <- C[cbind(cd$y, cd$x)]
+cd <- cd[match(cd$x, COND) < match(cd$y, COND), ]
+s30b <- ggplot(cd, aes(factor(x, COND), factor(y, rev(COND)), fill = rho)) + geom_tile(colour = "white") +
+  geom_text(aes(label = sprintf("%.2f", rho)), size = 2) +
+  fill30(1, "Spearman ρ") + scale_x_discrete(labels = NAME) + scale_y_discrete(labels = NAME) +
+  labs(x = NULL, y = NULL, tag = "b", title = "Similarity of the disease effect\nprofiles (all rows of a)") +
+  coord_equal() + t30 + theme(axis.text.x = element_text(angle = 40, hjust = 1))
+
+s30 <- s30a + s30b
+
+cairo_pdf(out_file("supp_fig24.pdf"), width = 10, height = 7)
+print(s30)
+invisible(dev.off())
+})
+```
+
+# Session info
+```{r session}
+sessionInfo()
+```
