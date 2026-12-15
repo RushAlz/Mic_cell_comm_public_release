@@ -1,0 +1,1158 @@
+---
+title: "Myeloid cell-cell communication analysis"
+subtitle: "Spatial evidence: Visium co-localization, NICHES contrasts and GeoMx plaque microglia (Figure 7)"
+author:  |
+ | Loren dos Santos
+ | Federal University of Parana
+ | Curitiba, PR, Brazil
+ |
+ | Katia Lopes
+ | Rush Alzheimer's Disease Center
+ | Chicago, IL, USA
+ |
+ | Ricardo Vialle
+ | Rush Alzheimer's Disease Center
+ | Chicago, IL, USA
+date: "`r Sys.Date()`"
+output:
+ rmarkdown::html_document:
+   theme: united
+   highlight: tango
+   code_folding: hide
+   toc: true
+   toc_float: true
+   df_print: paged
+   smooth_scroll: true
+   number_sections: false
+   self_contained: true
+---
+
+```{r setup, echo=FALSE}
+knitr::opts_chunk$set(warning = FALSE, message = FALSE, fig.align = "center")
+RS <- "results/"
+W  <- "work/"
+```
+```{r load.packages, echo=FALSE, message=FALSE, results='hide', warning=FALSE}
+library(dplyr)
+library(data.table)
+```
+
+```{js zoom-jquery, echo = FALSE}
+ $(document).ready(function() {
+    $('body').prepend('<div class=\"zoomDiv\"><img src=\"\" class=\"zoomImg\"></div>');
+    $('img:not(.zoomImg)').click(function() {
+      $('.zoomImg').attr('src', $(this).attr('src')).css({width: '100%'});
+      $('.zoomDiv').css({opacity: '1', width: 'auto', border: '1px solid white', borderRadius: '5px', position: 'fixed', top: '50%', left: '50%', marginRight: '-50%', transform: 'translate(-50%, -50%)', boxShadow: '0px 0px 50px #888888', zIndex: '50', overflow: 'auto', maxHeight: '100%'});
+    });
+    $('img.zoomImg').click(function() {
+      $('.zoomDiv').css({opacity: '0', width: '0%'});
+    });
+  });
+```
+
+```{r Helper Functions, echo = FALSE}
+createDT <- function(DF, caption="", scrollY=500){
+  data <- DT::datatable(DF, caption=caption,
+    extensions =  'Buttons',
+    options = list( dom = 'Bfrtip',
+                    buttons = c('copy', 'csv', 'excel', 'pdf', 'print'),
+                    scrollY = scrollY, scrollX=T, scrollCollapse = T, paging = F,
+                      columnDefs = list(list(className = 'dt-center', targets = "_all"))
+    )
+  )
+   return(data)
+}
+```
+
+# Data input
+The Visium sections of Avey et al. 2025 (77 sections, 21 donors) and Miyoshi et al. 2024 (39 sections), the GeoMx
+AOIs of GSE306381, the snRNA-seq reference profiles and the CellChat tables of `../output/tables/`
+(`Spatial/README.md`). Inputs are read from `work/`; outputs are written to `results/`. The chunks named `*_run` hold
+each analysis step and are not evaluated when the report is knitted (some take hours); run them interactively to
+regenerate the outputs. The report loads the saved results.
+
+# Reference profiles and "expressed by microglia"
+Mean expression of each gene in the 18 myeloid states of the single-nucleus reference. A gene is expressed by
+microglia when its highest mean over the states is at least 0.03 (the rule of Figure 5b and Supplementary Tables 19,
+25 and 27).
+
+The hybrid cell2location reference: the Tsai/Mathys subtype signatures (used in Avey et al. 2025) with Mic0-3
+replaced by the 16 microglial states, macrophages and monocytes of the discovery snRNA object (mean raw UMI counts per
+nucleus, genes x types, on the Tsai microglia depth scale), from the single-nucleus object under `../data/snrna_discovery/`.
+
+```{r hybrid_reference_run, eval=FALSE}
+local({
+  suppressPackageStartupMessages({ library(Seurat); library(Matrix) })
+
+  mic_file  <- "../data/snrna_discovery/myeloid_seurat.Rdata"  # the discovery snRNA object (main README)
+  tsai_file <- "results/cellsubtypeSignatures.csv.gz"
+  out_file  <- "results/tsaiSub_plus_micStates.csv.gz"
+  state_col <- "state"
+  min_cells <- 50L
+
+  # Load the microglia object (the .Rdata holds a single Seurat object, e.g. seurat_obj_437p)
+  env <- new.env()
+  load(mic_file, envir = env)
+  obj <- Filter(function(x) inherits(x, "Seurat"), mget(ls(env), envir = env))[[1]]
+
+  # Raw counts: RNA assay if present, otherwise SCT corrected counts
+  assay  <- if ("RNA" %in% Assays(obj)) "RNA" else "SCT"
+  counts <- LayerData(obj, assay = assay, layer = "counts")
+
+  md <- obj@meta.data
+  if (!all(colnames(counts) %in% rownames(md))) {
+    # meta.data rownames are out of sync with the assay; the cells are in the same order
+    rownames(md) <- colnames(counts)
+  }
+  states <- as.character(md[colnames(counts), state_col])
+  n_per_state <- table(states)
+  keep_states <- names(n_per_state)[n_per_state >= min_cells]
+
+  # Mean raw counts per state = counts %*% indicator / n (nuclei with no state or a small state are left out)
+  f   <- factor(states, levels = keep_states)
+  ind <- sparseMatrix(i = seq_along(f)[!is.na(f)], j = as.integer(f[!is.na(f)]),
+                      x = 1, dims = c(length(f), nlevels(f)), dimnames = list(NULL, levels(f)))
+  mic_sig <- sweep(as.matrix(counts %*% ind), 2, colSums(ind), "/")
+
+  # Tsai reference without its microglia subtypes
+  tsai <- read.csv(tsai_file, row.names = 1, check.names = FALSE)
+  tsai_mic <- grep("^Mic", colnames(tsai), value = TRUE)
+  genes <- intersect(rownames(tsai), rownames(mic_sig))
+
+  # One global factor puts the new microglia signatures on the Tsai microglia depth scale
+  # (different cohorts/chemistry); relative RNA content between states is kept.
+  depth_factor <- mean(colSums(tsai[genes, tsai_mic, drop = FALSE])) / mean(colSums(mic_sig[genes, , drop = FALSE]))
+  mic_sig <- mic_sig[genes, , drop = FALSE] * depth_factor
+
+  hybrid <- cbind(tsai[genes, setdiff(colnames(tsai), tsai_mic), drop = FALSE], mic_sig)
+  write.csv(data.frame(Row = rownames(hybrid), hybrid, check.names = FALSE), gzfile(out_file), row.names = FALSE, quote = FALSE)
+})
+```
+
+The hybrid reference over-assigns microglia in cell2location (~6.4 per spot vs 0.9 in the published run), so it is
+refined from the files in `results/`: (1) one global factor scales the states to Tsai microglia on
+microglia-specific genes (~25% of the UMI of these nuclei is ambient RNA from other cells); (2) on genes specific to
+another cell type (>= 5x every Tsai microglia subtype), the states are capped at the Tsai microglia maximum; (3)
+optional groups of states are averaged into one factor, weighted by nuclei.
+
+```{r reference_run, eval=FALSE}
+local({
+  suppressPackageStartupMessages({ library(data.table) })
+
+  a <- c("results/tsaiSub_plus_micStates.csv.gz", "results/cellsubtypeSignatures.csv.gz",
+         "results/snrna_nuclei_per_state.tsv.gz",
+         "",  # groups "<group>=<state>,<state>;..." ("": none); micSplit.csv uses the groups of Spatial/README.md
+         "work/reference/micStatesClean.csv",
+         "work/reference/micStatesClean_nuclei.tsv")
+  rd <- function(f) { d <- fread(f); m <- as.matrix(d[, -1]); rownames(m) <- d[[1]]; m }
+  hyb <- rd(a[1]); tsai <- rd(a[2])
+  nuc <- fread(a[3]); nuc <- setNames(nuc$N, nuc$state)
+  is_mic <- function(x) grepl("^(Mic\\.|Macrophage|Monocyte)", x)
+
+  S <- hyb[, is_mic(colnames(hyb)), drop = FALSE]
+  base <- hyb[, !is_mic(colnames(hyb)), drop = FALSE]
+  tsai <- tsai[rownames(hyb), , drop = FALSE]
+  tmic <- grep("^Mic", colnames(tsai), value = TRUE)
+  mic_mean <- rowMeans(tsai[, tmic]); mic_max <- apply(tsai[, tmic], 1, max)
+  oth_max <- apply(tsai[, setdiff(colnames(tsai), tmic)], 1, max)
+
+  # 1. Scale on microglia-specific genes (nuclei-weighted pool of the myeloid states vs mean of Tsai Mic0-3)
+  micg <- mic_mean >= 5 * pmax(oth_max, 0.01) & mic_mean >= 0.1
+  pooled <- S %*% (nuc[colnames(S)] / sum(nuc[colnames(S)]))
+  f <- sum(mic_mean[micg]) / sum(pooled[micg])
+  S <- S * f
+
+  # 2. Cap other-type-specific genes at the Tsai microglia maximum
+  spec <- oth_max >= 5 * pmax(mic_max, 0.01) & oth_max >= 0.05
+  S[spec, ] <- pmin(S[spec, ], mic_max[spec])
+
+  # 3. Groups
+  n_out <- nuc[colnames(S)]
+  if (nzchar(a[4])) {
+    spec_g <- strsplit(strsplit(a[4], ";", fixed = TRUE)[[1]], "=", fixed = TRUE)
+    groups <- setNames(lapply(spec_g, function(x) strsplit(x[2], ",", fixed = TRUE)[[1]]), sapply(spec_g, `[`, 1))
+    S <- sapply(groups, function(s) S[, s, drop = FALSE] %*% (nuc[s] / sum(nuc[s])))
+    rownames(S) <- rownames(hyb)
+    n_out <- sapply(groups, function(s) sum(nuc[s]))
+  }
+
+  out <- cbind(base, S)
+  write.csv(data.frame(Row = rownames(out), out, check.names = FALSE), a[5], row.names = FALSE, quote = FALSE)
+  fwrite(data.table(state = names(n_out), N = as.integer(n_out)), a[6], sep = "\t")
+})
+```
+
+```{r gene_expression_run, eval=FALSE}
+local({
+  ref <- as.matrix(read.csv(paste0(W, "reference/micStatesClean.csv"), row.names = 1, check.names = FALSE))
+  my  <- grep("^(Mic\\.|Macrophages|Monocytes)", colnames(ref), value = TRUE)
+  sub <- ref[, my, drop = FALSE]
+  out <- data.frame(
+    gene = rownames(sub),
+    myeloid_max = apply(sub, 1, max),
+    myeloid_state = my[max.col(sub, ties.method = "first")],
+    stringsAsFactors = FALSE
+  )
+  fwrite(out, paste0(RS, "myeloid_gene_expression.csv"))
+})
+```
+
+# Visium count extraction
+Full-transcriptome counts per section from Avey et al.'s Seurat object (`ST_all_samples.rds`, needed by
+`coloc_all_run` and `fig7b_run` for the L-R genes absent from `work/sub/` and `work/sub_mk/`), and the Miyoshi, Morabito et al. 2024 Visium object
+(GEO GSE233208, `GSE233208_Human_visium_ADDS_seurat_processed.rds.gz` in `work/miyoshi2024/`).
+
+```{r extract_full_counts_run, eval=FALSE}
+# Streams the uncompressed save() file (~55 GB) instead of loading it; writes work/full/<donor>_<n>.rds
+source("scripts/rds_stream.R")
+extract_full_counts("work/ST_all_samples.rds", "work/ST_metadata.csv")
+```
+
+```{r reference}
+mge <- read.csv(paste0(RS, "myeloid_gene_expression.csv"))
+cat(nrow(mge), "genes;", paste(names(mge), collapse = ", "), "\n")
+```
+
+# Miyoshi et al. 2024 counts
+The genes used by the spatial analyses, exported from the Visium object of Miyoshi, Morabito et al. 2024 (GEO
+GSE233208, `GSE233208_Human_visium_ADDS_seurat_processed.rds.gz`, 1.4 GB, in `work/miyoshi2024/`)
+for `scripts/visium_coloc.R`: `genes.txt` (the genes of the `sub_mk` and `sub` counts of the 77 Avey et al. sections) to
+`counts_sel` plus the spot metadata `spots_meta.csv.gz`, and `genes_lr.txt` (the genes of every CellChat L-R pair) to
+`counts_lr`.
+
+```{r miyoshi_run, eval=FALSE}
+local({
+  suppressMessages({library(Seurat); library(Matrix)})
+  M <- paste0(W, "miyoshi2024/")
+  for (a in list(c("genes.txt", "counts_sel"), c("genes_lr.txt", "counts_lr"))) {
+    gf <- a[1]
+    pre <- a[2]
+    s <- readRDS(gzcon(pipe(paste0("gzip -dc ", M, "GSE233208_Human_visium_ADDS_seurat_processed.rds.gz"), "rb")))  # the GEO .gz is gzipped twice
+    g <- intersect(readLines(paste0(M, gf), warn = FALSE), rownames(s))
+    C <- GetAssayData(s, assay = "Spatial", layer = "counts")
+    m <- s@meta.data
+    m$spot <- rownames(m)
+    co <- do.call(rbind, lapply(names(s@images), function(i) {
+      x <- s@images[[i]]@coordinates
+      data.frame(spot = rownames(x), arr_row = x$row, arr_col = x$col, image = i)
+    }))
+    m <- merge(m[, c("spot", "SampleID", "Sample", "Diagnosis", "Sex", "Age", "annotation", "nCount_Spatial", "seqbatch", "Slide", "CaptureArea")], co, by = "spot")
+    if (pre == "counts_sel") write.csv(m, gzfile(paste0(M, "spots_meta.csv.gz")), row.names = FALSE)
+    X <- C[g, m$spot]
+    writeMM(X, paste0(M, pre, ".mtx"))
+    writeLines(rownames(X), paste0(M, pre, "_genes.txt"))
+    writeLines(colnames(X), paste0(M, pre, "_spots.txt"))
+  }
+})
+```
+
+# L-R pairs of the CellChat runs
+Every L-R pair found by any CellChat run of the paper (joint, AD, CT, replication cohorts and per-donor runs).
+
+```{r lr_master_run, eval=FALSE}
+local({
+  O <- "../output/tables/"
+  joint <- c(
+    joint_discovery = "supp_table04_cellchat_all_cells.tsv",
+    joint_AD        = "supp_table09_cellchat_AD.tsv",
+    joint_CT        = "supp_table10_cellchat_CT.tsv",
+    joint_CUIMC2    = "supp_table20_cellchat_cuimc2.tsv",
+    joint_MIT       = "supp_table21_cellchat_mit.tsv",
+    joint_Diversity = "supp_table22_cellchat_diversity.tsv"
+  )
+  cols <- c("interaction_name", "interaction_name_2", "pathway_name")
+  rows <- lapply(names(joint), function(k) {
+    fread(paste0(O, joint[[k]]), select = cols) %>% distinct(interaction_name, .keep_all = TRUE) %>% mutate(run = k)
+  })
+  s <- fread("../data/robustness_results/lr_by_donor_summary.tsv") %>% rename(pathway_name = pathway)
+  allr <- bind_rows(c(rows, list(s %>% select(all_of(cols)) %>% mutate(run = "per_donor"))))
+  M <- allr %>% distinct(interaction_name, .keep_all = TRUE) %>% select(all_of(cols))
+  for (k in names(joint)) M[[k]] <- M$interaction_name %in% allr$interaction_name[allr$run == k]
+
+  for (coh in sort(unique(s$cohort), method = "radix")) {
+    g <- s %>% filter(cohort == coh)
+    n_tot <- as.integer(g$donors_in_cohort[1])
+    short <- sub("^Replication_", "", coh)
+    idx <- match(M$interaction_name, g$interaction_name)
+    any_n <- ifelse(is.na(idx), 0L, as.integer(g$donors_any[idx]))
+    p05_n <- ifelse(is.na(idx), 0L, as.integer(g$donors_p05[idx]))
+    M[[paste0("donors_", short)]]     <- paste0(any_n, "/", n_tot)
+    M[[paste0("donors_p05_", short)]] <- p05_n
+  }
+
+  # "L - R", "L - (R1+R2)", "(L1+L2) - R": split at the first " - ", then into genes
+  split_side <- function(x) { g <- strsplit(trimws(x), "[()+\\s]+", perl = TRUE)[[1]]; paste(g[g != ""], collapse = "+") }
+  at <- regexpr("\\s+-\\s+", M$interaction_name_2, perl = TRUE)
+  M$ligand_genes   <- vapply(substr(M$interaction_name_2, 1, at - 1), split_side, character(1), USE.NAMES = FALSE)
+  M$receptor_genes <- vapply(substring(M$interaction_name_2, at + attr(at, "match.length")), split_side, character(1), USE.NAMES = FALSE)
+  M <- M %>% select(interaction_name, interaction_name_2, pathway_name, ligand_genes, receptor_genes,
+                    all_of(names(joint)), starts_with("donors_"))
+  fwrite(M, paste0(RS, "cellchat_lr_master.csv"))
+})
+```
+
+```{r lr_master}
+lrm <- read.csv(paste0(RS, "cellchat_lr_master.csv"))
+cat(nrow(lrm), "L-R pairs\n")
+```
+
+# Co-localization of every L-R pair
+Per section, ligand and receptor neighbourhood scores are correlated after adjusting for the microglial core score,
+depth and layer; the correlation is compared with random pairs of microglia-enriched genes of similar expression (z)
+and with genes of the same main cell type (z_ct). Non-cognate ligand x receptor combinations are tested as controls
+(Supplementary Table 25).
+
+```{r coloc_all_run, eval=FALSE}
+# Several hours across 77 Avey + 39 Miyoshi sections
+source("scripts/visium_coloc.R")
+run_coloc_all_pairs(paste0(RS, "visium_colocalization_lr_all"),
+                    lr_master = paste0(RS, "cellchat_lr_master.csv"))
+```
+
+```{r coloc_all}
+createDT(read.csv(paste0(RS, "visium_colocalization_lr_all_summary.csv")))
+```
+
+# Figure 7b
+The L-R pairs of the figure and the state-marker pairs, and their association with pathology over the 21 Avey et al.
+donors. The marker pairs are rerun with the genes, gene pool and section seeds of the run over all L-R pairs.
+
+```{r fig7b_run, eval=FALSE}
+local({
+  source("scripts/visium_coloc.R")
+  mk <- file.path(tempdir(), "coloc_markers")
+  run_coloc_all_pairs(mk, lr_master = paste0(RS, "cellchat_lr_master.csv"),
+                      only_pairs = c("Mic.2-5~Mic.13", "Mic.12~Mic.13"))
+
+  rows_spec <- tribble(
+    ~kind,      ~pair,                 ~label,                   ~group,
+    "cellchat", "C3_C3AR1",            "C3-C3AR1",               "top",
+    "cellchat", "C3_ITGAM_ITGB2",      "C3-(ITGAM+ITGB2)",       "top",
+    "cellchat", "TGFB1_ACVR1B_TGFBR2", "TGFB1-(ACVR1B+TGFBR2)",  "top",
+    "cellchat", "SPP1_ITGA5_ITGB1",    "SPP1-(ITGA5+ITGB1)",     "top",
+    "cellchat", "SPP1_CD44",           "SPP1-CD44",              "top",
+    "cellchat", "APOE_TREM2_TYROBP",   "APOE-TREM2",             "prior",
+    "cellchat", "C3_ITGAX_ITGB2",      "C3-(ITGAX+ITGB2)",       "prior",
+    "fig7b",    "Mic.12~Mic.13",       "Mic.12~Mic.13",          "markers",
+    "fig7b",    "Mic.2-5~Mic.13",      "Mic.2-5~Mic.13",         "markers"
+  )
+  cols <- c("dataset", "section", "donor", "diagnosis", "kind", "pair", "ligand_used", "receptor_used", "r", "z")
+  A <- fread(paste0(RS, "visium_colocalization_lr_all_sections.csv"), select = cols)
+  B <- fread(paste0(mk, "_sections.csv"), select = cols) %>% filter(pair == "Mic.2-5~Mic.13")
+
+  D <- bind_rows(lapply(seq_len(nrow(rows_spec)), function(i) {
+    sp <- rows_spec[i, ]
+    src <- if (sp$pair == "Mic.2-5~Mic.13") B else A
+    src %>% filter(kind == sp$kind, pair == sp$pair) %>% mutate(pair = sp$label, group = sp$group)
+  })) %>% select(dataset, section, donor, diagnosis, group, pair, ligand_used, receptor_used, r, z)
+  fwrite(D, paste0(RS, "fig7b_colocalization_sections.csv"))
+
+  # Exploratory pathology associations across the 21 Avey et al. donors
+  ph <- fread(paste0(W, "donor_pheno.tsv"))
+  av <- D %>% filter(dataset == "Avey et al. 2025") %>%
+    group_by(pair, donor) %>% summarise(z = mean(z), .groups = "drop") %>%
+    left_join(ph, by = "donor") %>% mutate(AD = !is.na(niareagansc) & niareagansc <= 2)
+  traits <- c(amyloid = "amyloid", tangles = "tangles", tdp43 = "tdp_st4",
+              hs = "HSpath_any", arteriolosclerosis = "arteriol_scler", caa = "CAA_4GP")
+
+  path_res <- bind_rows(lapply(unique(av$pair), function(p) {
+    g <- av %>% filter(pair == p)
+    a <- g$z[g$AD]; c_ <- g$z[!g$AD]
+    out <- tibble(pair = p, n_AD = length(a), n_nonAD = length(c_),
+                  median_z_AD = median(a), median_z_nonAD = median(c_),
+                  p_AD = scipy_mannwhitneyu(a, c_))
+    for (k in names(traits)) {
+      ct <- scipy_spearman(g$z, g[[traits[[k]]]])
+      out[[paste0("rho_", k)]] <- ct[["rho"]]
+      out[[paste0("p_", k)]]   <- ct[["p"]]
+    }
+    out
+  }))
+  fwrite(path_res, paste0(RS, "fig7b_colocalization_by_pathology.csv"))
+})
+```
+
+```{r fig7b}
+createDT(read.csv(paste0(RS, "fig7b_colocalization_by_pathology.csv")))
+```
+
+# Figure 7c
+Spot-level maps and the null distribution of the test for one example section (B17078/3).
+
+```{r fig7c_run, eval=FALSE}
+source("scripts/visium_coloc.R")
+export_coloc_maps(paste0(RS, "coloc_maps_B17078_3.csv"), sec = "B17078/3")
+export_coloc_null(paste0(RS, "coloc_null_B17078_3.csv"), sec = "B17078/3",
+                  pairs = c("C3-ITGB2", "SPP1-CD44", "APOE-TREM2", "C3-ITGAX"))
+```
+
+```{r fig7c}
+nl <- read.csv(paste0(RS, "coloc_null_B17078_3.csv"))
+createDT(nl %>% group_by(pair) %>% summarise(n = n(), across(where(is.numeric), ~ mean(.x, na.rm = TRUE))))
+```
+
+# Co-regulation baseline
+Each Figure 7b pair compared with pairs of genes from the same microglial co-expression modules (Lopes et al. 2025).
+
+```{r baseline_run, eval=FALSE}
+source("scripts/visium_coloc.R")
+run_module_baseline(paste0(RS, "module_baseline/module_baseline"))
+```
+
+Per Figure 7b pair and null (z, z_ct): rank P among the same-module pairs and among the pairs of the pair's own two
+modules (share of baseline pairs with a median z over sections at least as high), and a donor-level Wilcoxon test of
+the pair's z minus the median z of its own-module pairs in the same section (donor means).
+
+```{r baseline_compare_run, eval=FALSE}
+local({
+  suppressPackageStartupMessages(library(data.table))
+  P <- "results/module_baseline/module_baseline"
+  R <- fread(paste0(P, "_sections.csv"))
+  S <- fread(paste0(P, "_summary.csv"))
+
+  out <- rbindlist(lapply(c("z", "z_ct"), function(v) rbindlist(lapply(unique(R$dataset), function(ds) {
+    s <- S[dataset == ds]; r <- R[dataset == ds]; sv <- paste0(v, "_sections")
+    same <- s[kind == "same_module"][[sv]]; diff <- s[kind == "diff_module"][[sv]]
+    rbindlist(lapply(s[kind == "fig7b"]$pair, function(p) {
+      own <- s[kind == paste0("lr_modules:", p)][[sv]]; z <- s[kind == "fig7b" & pair == p][[sv]]
+      base <- r[kind == paste0("lr_modules:", p), .(b = median(get(v))), by = section]
+      d <- merge(r[kind == "fig7b" & pair == p], base, by = "section")[, .(d = mean(get(v) - b)), by = donor]$d
+      data.table(null = v, dataset = ds, pair = p, z = round(z, 2), same_module_median = round(median(same), 2),
+                 diff_module_median = round(median(diff), 2), rank_P_same_module = round(mean(same >= z), 3),
+                 own_modules_median = round(median(own), 2), n_own = length(own), rank_P_own_modules = round(mean(own >= z), 3),
+                 donors_above_own = sprintf("%d/%d", sum(d > 0), length(d)), P_donors_own = signif(wilcox.test(d)$p.value, 2))
+    }))
+  }))))
+  fwrite(out, paste0(P, "_compare.csv"))
+})
+```
+
+```{r baseline}
+createDT(read.csv(paste0(RS, "module_baseline/module_baseline_compare.csv")))
+```
+
+# Supplementary Figure S23b
+NICHES contrasts of Avey et al. 2025 toward pathology: the CellChat microglial L-R pairs in Aβ- and glia-stratified
+spots, and the L-R pairs of the key cell pairs against all other pairs.
+
+```{r niches_run, eval=FALSE}
+local({
+  source("scripts/scipy_tests.R")
+  K <- "../data/avey2025_supp_tables/"
+  t_df <- bind_rows(
+    fread(paste0(K, "supplementary-table-7-niches-de-abetanolowhigh.csv"), skip = 1),
+    fread(paste0(K, "supplementary-table-7-niches-de-gliahigh-vs-glialow.csv"), skip = 1)
+  )
+  parts <- strsplit(t_df$ligand_receptor, "\u2014", fixed = TRUE)
+  t_df$lig <- vapply(parts, `[`, "", 1)
+  rec_list <- lapply(parts, function(v) strsplit(v[2], "-", fixed = TRUE)[[1]])
+
+  MD <- "../MultiNicheNet/data/"
+  cc <- fread(paste0(MD, "cellchat_interactions_allcells.tsv"))
+  lr <- fread(paste0(MD, "cellchat_lr_genes.tsv"))
+  kp <- fread(paste0(MD, "key_cell_pairs.tsv"))
+  mk <- semi_join(cc, kp, by = c("sender", "receiver")) %>% inner_join(lr, by = "interaction_name")
+  kpairs <- unique(unlist(lapply(seq_len(nrow(mk)), function(i) {
+    ls <- strsplit(as.character(mk$ligand_genes[i]), ";", fixed = TRUE)[[1]]
+    rs <- strsplit(as.character(mk$receptor_genes[i]), ";", fixed = TRUE)[[1]]
+    as.vector(outer(ls, rs, paste, sep = "||"))
+  })))
+  t_df$key <- vapply(seq_len(nrow(t_df)), function(i) any(paste(t_df$lig[i], rec_list[[i]], sep = "||") %in% kpairs), logical(1))
+
+  contrasts <- c("LOWvsNO", "LOWvsHIGH", "glia+ vs. glia- (high Abeta)", "glia+ vs. glia-")
+  show <- c("APOE\u2014TREM2", "C3\u2014ITGAX", "C3\u2014ITGAM", "C3\u2014C3AR1", "C3\u2014ITGB2",
+            "SPP1\u2014CD44", "SPP1\u2014ITGA5", "MIF\u2014CD74-CXCR4", "MIF\u2014CD44",
+            "GAS6\u2014MERTK", "TGFB1\u2014TGFBR1", "TGFB1\u2014TGFBR2", "LGALS9\u2014CD44")
+  sub <- t_df %>% filter(ligand_receptor %in% show, model %in% contrasts)
+
+  enr <- bind_rows(lapply(contrasts, function(m) {
+    g <- t_df %>% filter(model == m)
+    x <- g$t[g$key]; y <- g$t[!g$key]
+    tibble(contrast = m, n_key = length(x), n_other = length(y),
+           median_t_key = median(x), median_t_other = median(y),
+           p = scipy_mannwhitneyu(x, y))
+  }))
+  fwrite(enr, paste0(RS, "plaque_lr_niches_enrichment.csv"))
+  fwrite(sub, paste0(RS, "plaque_lr_niches_enrichment_pairs.csv"))
+})
+```
+
+```{r niches, out.width="100%"}
+createDT(read.csv(paste0(RS, "plaque_lr_niches_enrichment.csv")))
+```
+
+The final panel is Supplementary Figure S23b ([Figures and tables](#figures-and-tables)).
+
+# Figure 7d and Supplementary Figure S23d
+GeoMx IBA1+ microglia on, next to and away from amyloid plaques (GSE306381): contrasts per donor, donor-level limma
+and the state programs in plaque-contacting microglia.
+
+```{r geomx_run, eval=FALSE}
+if (system("Rscript scripts/geomx_prep.R") != 0) stop("geomx_prep.R failed")
+if (system("Rscript scripts/geomx_limma.R lenient_clean") != 0) stop("geomx_limma.R failed")
+if (system("Rscript scripts/geomx_stress.R") != 0) stop("geomx_stress.R failed")
+```
+
+```{r geomx}
+G <- "results/geomx_plaque/gse306381"
+createDT(read.csv(paste0(G, "_contrasts.csv")))
+createDT(read.csv(paste0(RS, "geomx_stress/aoi_models_sets.csv")))
+```
+
+# Supplementary Table 27
+Lines of evidence per L-R pair: CellChat AD vs CT, Visium co-localization, GeoMx at plaques and NICHES contrasts.
+
+```{r evidence_run, eval=FALSE}
+local({
+  O  <- "../output/tables/"
+  NI <- "../data/avey2025_supp_tables/supplementary-table-7-niches-de-"
+
+  # (1) CellChat AD vs CT
+  cc <- bind_rows(
+    fread(paste0(O, "supp_table09_cellchat_AD.tsv")) %>% mutate(group = "AD"),
+    fread(paste0(O, "supp_table10_cellchat_CT.tsv")) %>% mutate(group = "CT")
+  )
+  s <- cc %>% group_by(interaction_name, group) %>% summarise(prob = sum(prob), .groups = "drop") %>%
+    tidyr::pivot_wider(names_from = group, values_from = prob, values_fill = 0)
+  vals <- c(s$AD, s$CT); c_pc <- unname(quantile(vals[vals > 0], 0.25))
+  names_df <- cc %>% distinct(interaction_name, interaction_name_2, pathway_name)
+  lr <- s %>%
+    transmute(
+      interaction_name, prob_AD = AD, prob_CT = CT,
+      log2FC_AD_CT = log2((AD + c_pc) / (CT + c_pc)),
+      cellchat_change = case_when(log2FC_AD_CT >= 1 ~ "higher in AD", log2FC_AD_CT <= -1 ~ "higher in CT", TRUE ~ "similar"),
+      inferred_in = case_when(AD > 0 & CT > 0 ~ "both", AD > 0 ~ "AD only", TRUE ~ "CT only")
+    ) %>% left_join(names_df, by = "interaction_name")
+
+  cp <- cc %>% group_by(interaction_name, source, target, group) %>% summarise(prob = sum(prob), .groups = "drop") %>%
+    tidyr::pivot_wider(names_from = group, values_from = prob, values_fill = 0) %>%
+    mutate(link_change = case_when(
+      CT == 0 ~ "AD only", AD == 0 ~ "CT only",
+      AD >= 2 * CT ~ "2-fold higher in AD", CT >= 2 * AD ~ "2-fold higher in CT", TRUE ~ "similar"
+    ),
+    ad = link_change %in% c("AD only", "2-fold higher in AD"),
+    ct = link_change %in% c("CT only", "2-fold higher in CT"),
+    edge = paste0(source, "\u2192", target))
+
+  assoc_df <- fread(paste0(O, "supp_table16_refit_discovery_association_stats.tsv")) %>% filter(fdr < 0.05)
+  key_edges <- paste0(assoc_df$sender, "\u2192", assoc_df$receiver)
+  agg_edges <- function(df, flag_col, out_col) {
+    df %>% filter(.data[[flag_col]]) %>% group_by(interaction_name) %>%
+      summarise(!!out_col := paste(edge, collapse = "; "), .groups = "drop")
+  }
+  cpk <- cp %>% filter(edge %in% key_edges)
+  lr <- lr %>%
+    left_join(agg_edges(cp,  "ad", "cell_pairs_higher_AD"), by = "interaction_name") %>%
+    left_join(agg_edges(cp,  "ct", "cell_pairs_higher_CT"), by = "interaction_name") %>%
+    left_join(agg_edges(cpk, "ad", "key_cell_pairs_higher_AD"), by = "interaction_name") %>%
+    left_join(agg_edges(cpk, "ct", "key_cell_pairs_higher_CT"), by = "interaction_name") %>%
+    mutate(across(c(cell_pairs_higher_AD, cell_pairs_higher_CT, key_cell_pairs_higher_AD, key_cell_pairs_higher_CT), ~ ifelse(is.na(.x), "", .x)),
+           cellchat_cellpair_change = case_when(
+             cell_pairs_higher_AD != "" & cell_pairs_higher_CT != "" ~ "both directions",
+             cell_pairs_higher_AD != "" ~ "higher in AD",
+             cell_pairs_higher_CT != "" ~ "higher in CT",
+             TRUE ~ "none"
+           ))
+
+  # (2) Visium co-localization (Supplementary Table 25)
+  t25 <- fread(paste0(O, "supp_table25_lr_all.tsv"))
+  pos_ds <- function(p) {
+    !is.na(t25[[paste0(p, "_ct_FDR")]]) & t25[[paste0(p, "_ct_FDR")]] < 0.05 & t25[[paste0(p, "_ct_median_z_sections")]] > 0 &
+      !is.na(t25[[paste0(p, "_FDR")]])  & t25[[paste0(p, "_FDR")]] < 0.05  & t25[[paste0(p, "_median_z_sections")]] > 0
+  }
+  t25$st_evidence <- ifelse(pos_ds("Avey") & pos_ds("Miyoshi"), "strong (both datasets)",
+                     ifelse(pos_ds("Avey") | pos_ds("Miyoshi"), "moderate (one dataset)",
+                     ifelse(!is.na(t25$Avey_ct_FDR), "none", "not tested")))
+  lr <- lr %>%
+    left_join(t25 %>% select(interaction_name = pair, st_evidence, Avey_ct_median_z_sections, Miyoshi_ct_median_z_sections,
+                             Avey_median_z_sections, Miyoshi_median_z_sections, microglia_expressed, ligand_genes, receptor_genes),
+              by = "interaction_name") %>%
+    mutate(st_evidence = ifelse(is.na(st_evidence), "not tested", st_evidence))
+
+  # (4) Avey et al. NICHES contrasts toward pathology
+  toward <- c("LOWvsNO" = "A\u03b2 (low vs no)", "HIGHvsNO" = "A\u03b2 (high vs no)",
+              "glia+ vs. glia-" = "glia-high (all spots)",
+              "glia+ vs. glia- (low Abeta)" = "glia-high (low A\u03b2)",
+              "glia+ vs. glia- (high Abeta)" = "glia-high (high A\u03b2)")
+  nich <- bind_rows(
+    fread(paste0(NI, "abetanolowhigh.csv"), skip = 1),
+    fread(paste0(NI, "gliahigh-vs-glialow.csv"), skip = 1)
+  ) %>% filter(model %in% names(toward), adj.P.Val < 0.05, logFC > 0)
+  hits_map <- split(unname(toward[nich$model]), nich$ligand_receptor)
+  hits_map <- lapply(hits_map, function(v) sort(unique(v)))
+
+  sub_combos <- function(g) unlist(lapply(seq_along(g), function(k) combn(g, k, paste, collapse = "-")))
+  lr$avey_niches_contrasts <- vapply(seq_len(nrow(lr)), function(i) {
+    if (is.na(lr$ligand_genes[i]) || is.na(lr$receptor_genes[i])) return("")
+    lg <- grep("^[A-Z0-9][A-Z0-9.\\-]*$", strsplit(lr$ligand_genes[i], "\\+")[[1]], value = TRUE)
+    rc <- grep("^[A-Z0-9][A-Z0-9.\\-]*$", strsplit(lr$receptor_genes[i], "\\+")[[1]], value = TRUE)
+    if (!length(lg) || !length(rc) || length(lg) > 4 || length(rc) > 4) return("")
+    ks <- as.vector(outer(sub_combos(lg), sub_combos(rc), paste, sep = "\u2014"))
+    found <- sort(unique(unlist(hits_map[intersect(ks, names(hits_map))])))
+    paste(found, collapse = "; ")
+  }, character(1))
+  n_nich <- ifelse(lr$avey_niches_contrasts == "", 0L, lengths(strsplit(lr$avey_niches_contrasts, "; ", fixed = TRUE)))
+  lr$niches_evidence <- ifelse(n_nich >= 2, "strong (>= 2 contrasts)", ifelse(n_nich == 1, "moderate (1 contrast)", "none"))
+
+  # (3) GeoMx plaque-contacting vs plaque-free microglia (genes and states)
+  gx <- fread("results/geomx_limma/lenient_clean/genes_all_contrasts.csv") %>% filter(contrast == "P_vs_A")
+  side_status <- function(gs) {
+    g <- intersect(strsplit(as.character(gs), "\\+")[[1]], gx$gene)
+    if (!length(g)) return("not measured")
+    d <- gx[match(g, gx$gene), ]
+    if (any(d$adj.P.Val < 0.05 & d$logFC < 0)) return("down")
+    if (all(d$logFC > 0) && any(d$adj.P.Val < 0.05)) return("up")
+    "no change"
+  }
+  side_lfc <- function(gs) {
+    g <- intersect(strsplit(as.character(gs), "\\+")[[1]], gx$gene)
+    if (!length(g)) return(NA_real_)
+    round(mean(gx$logFC[match(g, gx$gene)]), 3)
+  }
+  lr$geomx_ligand        <- vapply(lr$ligand_genes, side_status, character(1))
+  lr$geomx_receptor      <- vapply(lr$receptor_genes, side_status, character(1))
+  lr$geomx_ligand_log2FC   <- vapply(lr$ligand_genes, side_lfc, numeric(1))
+  lr$geomx_receptor_log2FC <- vapply(lr$receptor_genes, side_lfc, numeric(1))
+  both_up <- lr$geomx_ligand == "up" & lr$geomx_receptor == "up"
+  one_up  <- (lr$geomx_ligand == "up" & !(lr$geomx_receptor %in% c("down", "not measured"))) |
+             (lr$geomx_receptor == "up" & !(lr$geomx_ligand %in% c("down", "not measured")))
+  lr$pathology_evidence <- ifelse(both_up, "strong (L and R up at plaques)",
+                           ifelse(one_up, "moderate (L or R up, other not down)", "none"))
+
+  gs_df <- fread("results/geomx_stress/matched_donor_effects.csv") %>%
+    filter(analysis == "purest A per donor", grepl("^Mic\\.\\d+$", set), lo > 0, est >= 0.1)
+  plaque_states <- unique(gs_df$set)
+  lr$geomx_plaque_cell_pairs <- vapply(lr$key_cell_pairs_higher_AD, function(v) {
+    if (!nzchar(v)) return("")
+    cps <- strsplit(v, "; ", fixed = TRUE)[[1]]
+    keep <- cps[vapply(cps, function(c_) all(strsplit(c_, "\u2192", fixed = TRUE)[[1]] %in% plaque_states), logical(1))]
+    paste(keep, collapse = "; ")
+  }, character(1))
+  lr$pathology_evidence <- ifelse(lr$pathology_evidence != "none", lr$pathology_evidence,
+                           ifelse(lr$geomx_plaque_cell_pairs != "", "moderate (cell pair of plaque-enriched states)", "none"))
+
+  # Overlap count and cell-pair export
+  lr$n_perspectives <- as.integer(lr$key_cell_pairs_higher_AD != "") +
+    as.integer(grepl("^(strong|moderate)", lr$st_evidence)) +
+    as.integer(grepl("^(strong|moderate)", lr$pathology_evidence)) +
+    as.integer(grepl("^(strong|moderate)", lr$niches_evidence))
+
+  assoc_map <- assoc_df %>% group_by(sender, receiver) %>%
+    summarise(cell_pair_pathology_associations = paste(sort(unique(outcome_label)), collapse = "; "), .groups = "drop")
+  sel_lr <- lr$interaction_name[lr$key_cell_pairs_higher_AD != "" & grepl("^(strong|moderate)", lr$st_evidence)]
+  cpo <- cp %>%
+    filter(interaction_name %in% sel_lr, ad, edge %in% key_edges) %>%
+    left_join(assoc_map, by = c("source" = "sender", "target" = "receiver")) %>%
+    mutate(
+      cell_pair_pathology_associations = ifelse(is.na(cell_pair_pathology_associations), "", cell_pair_pathology_associations),
+      geomx_states_at_plaques = case_when(
+        source %in% plaque_states & target %in% plaque_states ~ "both",
+        source %in% plaque_states ~ "sender",
+        target %in% plaque_states ~ "receiver",
+        TRUE ~ "neither"
+      )
+    ) %>%
+    left_join(lr %>% select(interaction_name, interaction_name_2, cellchat_change, cellchat_cellpair_change,
+                            st_evidence, pathology_evidence, niches_evidence, avey_niches_contrasts, microglia_expressed),
+              by = "interaction_name") %>%
+    rename(prob_AD = AD, prob_CT = CT) %>%
+    select(-ad, -ct, -edge)
+
+  fwrite(lr %>% arrange(desc(n_perspectives), desc(log2FC_AD_CT)), paste0(RS, "lr_evidence_overlap.csv"))
+  fwrite(cpo, paste0(RS, "lr_evidence_overlap_cellpairs.csv"))
+})
+```
+
+```{r evidence}
+createDT(read.csv(paste0(RS, "lr_evidence_overlap.csv")))
+```
+
+# Figures and tables
+Figure 7, Supplementary Figure S23 and Supplementary Tables 25-27. The eval=FALSE chunks build them from the full
+inputs and write them to `../output/`; the report shows the saved tables.
+
+```{r fig_setup, include=FALSE}
+source("../setup.R")
+```
+## Supplementary Table 25
+
+```{r supp_table25, eval=FALSE}
+# Supplementary Table 25: neighbourhood co-localization (the test of Figure 7a,b) of every L-R pair found by any CellChat run of
+# the paper, in Avey et al. 2025 (77 Visium sections, 21 ROSMAP donors) and Miyoshi, Morabito et al. 2024 (39 donors).
+#   supp_table25_lr_all.tsv      one row per L-R: genes, pathway, the CellChat runs that found it (joint discovery, AD,
+#                                CT, joint replication cohorts; donors with the pair in the per-donor runs of each cohort),
+#                                then, per dataset, the genes measured and the co-localization (median z over sections,
+#                                sections and donors above the null, Wilcoxon P over donors, BH FDR over all L-R pairs),
+#                                against random microglia-enriched gene pairs and (ct_*) against random genes of each gene's
+#                                main cell type (cell2location reference) and similar expression; cell_types gives those types;
+#                                microglia_expressed: every gene expressed by microglia (the rule of Figure 5b)
+#   supp_table25_reference.tsv   the seven Figure 7b L-R pairs (subunits summed) and the non-cognate L x R controls, same columns
+#   supp_table25_sections.tsv    per section and pair
+#   supp_table25_module_baseline.tsv  co-regulation baseline (`run_module_baseline()`): gene pairs that are not L-R partners
+#                                from the microglial co-expression modules of Lopes et al. 2025 (same module, different
+#                                modules, or one gene from each module of a Figure 7b L-R pair), median z over sections and
+#                                donors against both nulls, per dataset
+#   supp_table25_module_tests.tsv each Figure 7b L-R pair against that baseline (baseline_compare_run chunk of Spatial/spatial.Rmd): rank P among the
+#                                same-module pairs and among the pairs from its own modules (all subunits of a complex), and a donor-level Wilcoxon
+#                                test of its z minus the median z of its own-module pairs, for both nulls
+# Inputs: results/cellchat_lr_master.csv (lr_master_run) and
+# visium_colocalization_lr_all_*.csv (coloc_all_run), module baseline results (baseline_run).
+RS <- "results/"
+M <- read.csv(paste0(RS, "cellchat_lr_master.csv"), check.names = FALSE)
+s <- read.csv(paste0(RS, "visium_colocalization_lr_all_summary.csv"))
+RUNS <- c(joint_discovery = "discovery", joint_AD = "AD", joint_CT = "CT", joint_CUIMC2 = "CUIMC2", joint_MIT = "MIT", joint_Diversity = "Diversity")
+flag <- as.matrix(M[, names(RUNS)]) %in% c("True", "TRUE", TRUE); dim(flag) <- c(nrow(M), length(RUNS))
+M$found_in_joint_runs <- apply(flag, 1, function(v) paste(RUNS[v], collapse = ", "))
+DS <- c("Avey et al. 2025" = "Avey", "Miyoshi et al. 2024" = "Miyoshi")
+res <- function(d, kind) {
+  x <- s[s$dataset == d & s$kind == kind, ]
+  data.frame(pair = x$pair, genes_measured = x$genes_used, median_z_sections = round(x$z_median_sections, 3), sections_above_null = x$sections_above,
+             median_z_donors = round(x$z_median_donors, 3), donors_above_null = x$donors_above, P = signif(x$p_donors, 3), FDR = signif(x$fdr, 3),
+             cell_types = ifelse(is.na(x$ligand_type), NA, paste(x$ligand_type, x$receptor_type, sep = " | ")),
+             ct_median_z_sections = round(x$z_ct_median_sections, 3), ct_donors_above_null = x$donors_above_ct,
+             ct_P = signif(x$p_donors_ct, 3), ct_FDR = signif(x$fdr_ct, 3))
+}
+tab <- M[, c("interaction_name", "interaction_name_2", "pathway_name", "ligand_genes", "receptor_genes", "found_in_joint_runs",
+             grep("^donors_", names(M), value = TRUE))]
+names(tab)[1:3] <- c("pair", "interaction", "pathway")
+for (d in names(DS)) {
+  r <- res(d, "cellchat"); names(r)[-1] <- paste(DS[d], names(r)[-1], sep = "_")
+  tab <- merge(tab, r, by = "pair", all.x = TRUE)
+}
+# Homophilic pairs (a gene on both sides, e.g. F11R-F11R, protocadherins): the ligand and receptor scores are the same
+# gene, r is ~1 by construction, so they are not testable; their results are blanked and the FDR recomputed without them.
+same <- mapply(function(l, r) length(intersect(strsplit(l, "+", fixed = TRUE)[[1]], strsplit(r, "+", fixed = TRUE)[[1]])) > 0,
+               tab$ligand_genes, tab$receptor_genes)
+for (p in DS) {
+  k <- paste0(p, "_genes_measured"); tab[[k]][is.na(tab[[k]])] <- "not measured"; tab[[k]][same] <- "homophilic (same gene on both sides): not tested"
+  for (v in c("median_z_sections", "sections_above_null", "median_z_donors", "donors_above_null", "P", "FDR", "ct_median_z_sections", "ct_donors_above_null", "ct_P", "ct_FDR"))
+    tab[same, paste0(p, "_", v)] <- NA
+  tab[[paste0(p, "_FDR")]] <- signif(p.adjust(tab[[paste0(p, "_P")]], "BH"), 3)
+  tab[[paste0(p, "_ct_FDR")]] <- signif(p.adjust(tab[[paste0(p, "_ct_P")]], "BH"), 3)
+}
+# The microglia-expression rule of Figure 5b requires every gene of the pair to have a highest mean of >= 0.03 over the myeloid
+# states of the cell2location reference (results/myeloid_gene_expression.csv); non-gene tokens (e.g. "Glu-") are ignored.
+ex <- read.csv(paste0(RS, "myeloid_gene_expression.csv"))
+lowest <- function(l, r) { g <- unlist(strsplit(c(l, r), "+", fixed = TRUE)); g <- g[g %in% ex$gene]
+                           if (length(g)) min(ex$myeloid_max[match(g, ex$gene)]) else NA }
+tab$lowest_gene_myeloid_expression <- round(mapply(lowest, tab$ligand_genes, tab$receptor_genes), 4)
+tab$microglia_expressed <- !is.na(tab$lowest_gene_myeloid_expression) & tab$lowest_gene_myeloid_expression >= 0.03
+tab <- tab[, c(setdiff(names(tab), c("lowest_gene_myeloid_expression", "microglia_expressed"))[1:6], "microglia_expressed", "lowest_gene_myeloid_expression",
+               setdiff(names(tab), c("lowest_gene_myeloid_expression", "microglia_expressed"))[-(1:6)])]
+tab <- tab[order(is.na(tab$Avey_median_z_sections), -tab$Avey_median_z_sections), ]
+save_tsv(tab, "supp_table25_lr_all.tsv")
+
+KIND <- c(fig7b = "Fig 7b pair", noncognate = "control: non-cognate ligand x receptor")
+# Figure 7b L-R rows come from fig7b_run (subunits summed, CellChat rows of the extended run); the "fig7b" kind of
+# run_coloc_all_pairs() holds single-gene rows and is not used.
+F7B <- c(C3_C3AR1 = "C3-C3AR1", C3_ITGAM_ITGB2 = "C3-(ITGAM+ITGB2)", TGFB1_ACVR1B_TGFBR2 = "TGFB1-(ACVR1B+TGFBR2)",
+         SPP1_ITGA5_ITGB1 = "SPP1-(ITGA5+ITGB1)", SPP1_CD44 = "SPP1-CD44", APOE_TREM2_TYROBP = "APOE-TREM2", C3_ITGAX_ITGB2 = "C3-(ITGAX+ITGB2)")
+res7 <- function(d, k) { if (k != "fig7b") return(res(d, k)); a <- res(d, "cellchat"); a <- a[a$pair %in% names(F7B), ]; a$pair <- F7B[a$pair]; a }
+ref <- do.call(rbind, lapply(names(KIND), function(k) {
+  a <- res7(names(DS)[1], k); b <- res7(names(DS)[2], k); names(a)[-1] <- paste0("Avey_", names(a)[-1]); names(b)[-1] <- paste0("Miyoshi_", names(b)[-1])
+  cbind(set = KIND[[k]], merge(a, b, by = "pair", all = TRUE))
+}))
+save_tsv(ref, "supp_table25_reference.tsv")
+
+x <- read.csv(paste0(RS, "visium_colocalization_lr_all_sections.csv"))
+fixdx <- read.delim("work/miyoshi2024/adds_patient_data.tsv")  # GEO object mislabels 5 donors
+mi_ <- x$dataset == "Miyoshi et al. 2024"; x$diagnosis[mi_] <- fixdx$Diagnosis[match(x$section[mi_], fixdx$Seq.ID)]
+x <- x[x$kind != "DAM_nonLR", ]  # gene-pair controls are the module baseline instead
+x$set <- c(cellchat = "CellChat L-R", KIND)[x$kind]
+# Figure 7b rows: the seven L-R pairs (CellChat rows of the extended run, display names) and the two state-marker pairs
+# (Mic.12~Mic.13 from the extended run, Mic.2-5~Mic.13 from fig7b_colocalization_sections.csv, no cell-type null).
+f7 <- x[x$kind == "cellchat" & x$pair %in% names(F7B), ]; f7$pair <- F7B[f7$pair]; f7$set <- "Fig 7b pair"
+mk <- read.csv(paste0(RS, "fig7b_colocalization_sections.csv")); mk <- mk[mk$pair == "Mic.2-5~Mic.13", ]; mk$set <- "Fig 7b pair"
+mk$diagnosis <- x$diagnosis[match(paste(mk$dataset, mk$section), paste(x$dataset, x$section))]
+x <- x[x$kind != "fig7b" | x$pair == "Mic.12~Mic.13", ]
+for (v in setdiff(names(x), names(mk))) mk[[v]] <- NA
+x <- rbind(x, f7, mk[, names(x)])
+save_tsv(x[, intersect(c("dataset", "section", "donor", "diagnosis", "set", "pair", "ligand_used", "receptor_used", "ligand_type", "receptor_type", "r", "null_mean", "null_sd", "percentile", "z", "null_ct_mean", "null_ct_sd", "z_ct"), names(x))],
+         "supp_table25_sections.tsv")
+
+MB <- paste0(RS, "module_baseline/module_baseline")
+mp <- read.csv(paste0(MB, "_pairs.csv")); ms <- read.csv(paste0(MB, "_summary.csv"))
+SET <- function(k) ifelse(k == "same_module", "same module", ifelse(k == "diff_module", "different modules", ifelse(k == "fig7b", "Fig 7b pair", sub("lr_modules:", "modules of ", k))))
+wide <- Reduce(function(a, b) merge(a, b, by = c("kind", "pair"), all = TRUE), lapply(names(DS), function(d) {
+  q <- ms[ms$dataset == d, c("kind", "pair", "z_sections", "z_ct_sections", "z_donors", "z_ct_donors")]
+  names(q)[-(1:2)] <- paste0(DS[[d]], "_", c("median_z_sections", "ct_median_z_sections", "median_z_donors", "ct_median_z_donors")); q }))
+mb <- merge(mp, wide, by = c("kind", "pair")); mb$set <- SET(mb$kind)
+mb <- mb[order(match(sub(":.*", "", mb$kind), c("fig7b", "lr_modules", "same_module", "diff_module")), mb$kind, -mb$Avey_ct_median_z_sections), ]
+save_tsv(mb[, c("set", "pair", "gene_a", "gene_b", "module_a", "module_b", grep("Avey_|Miyoshi_", names(mb), value = TRUE))], "supp_table25_module_baseline.tsv")
+mt <- read.csv(paste0(MB, "_compare.csv")); mt$null <- ifelse(mt$null == "z", "microglia-enriched genes", "same cell type")
+save_tsv(mt, "supp_table25_module_tests.tsv")
+```
+
+```{r st25}
+createDT(head(data.table::fread("../output/tables/supp_table25_lr_all.tsv"), 1000), caption = "supp_table25_lr_all.tsv")
+createDT(head(data.table::fread("../output/tables/supp_table25_reference.tsv"), 1000), caption = "supp_table25_reference.tsv")
+createDT(head(data.table::fread("../output/tables/supp_table25_module_tests.tsv"), 1000), caption = "supp_table25_module_tests.tsv")
+createDT(head(data.table::fread("../output/tables/supp_table25_module_baseline.tsv"), 1000), caption = "supp_table25_module_baseline.tsv")
+createDT(head(data.table::fread("../output/tables/supp_table25_sections.tsv"), 1000), caption = "supp_table25_sections.tsv")
+```
+
+## Supplementary Table 26
+
+```{r supp_table26, eval=FALSE}
+# Supplementary Table 26: GeoMx whole-transcriptome IBA1+ microglia at amyloid plaques (GSE306381; Wood et al. 2025),
+# every measured gene (Results "Spatial co-expression of inferred interactions", Figure 7d shows the 14 ligand, receptor and marker sides of Figure 7b;
+#                                 complexes and marker sets as the summed side, log2(1 + summed CPM)).
+#   supp_table26_geomx_genes.tsv  per gene and area contrast (plaque-contacting, periplaque, plaque-free), over the 27
+#                                 donors with all three areas: mean log2 difference, donors higher, paired Wilcoxon P and
+#                                 BH FDR, and the share of areas where the gene is detected. Depth-matched log2 CPM is the
+#                                 main measure (as Figure 7d); plain log2 CPM is the sensitivity check.
+# Input: results/geomx_plaque/gse306381_contrasts.csv (scripts/geomx_prep.R).
+suppressPackageStartupMessages(library(dplyr))
+ct <- as.data.frame(data.table::fread("results/geomx_plaque/gse306381_contrasts.csv"))
+lab <- c("P vs A" = "plaque-contacting vs plaque-free", "PP vs A" = "periplaque vs plaque-free", "P vs PP" = "plaque-contacting vs periplaque")
+meas <- c("gene (log2 CPM, depth-matched)" = "log2 CPM, depth-matched (main)", "gene (log2 CPM)" = "log2 CPM (sensitivity)")
+t26 <- ct %>% filter(set %in% names(meas)) %>%
+  transmute(gene = feature, measure = meas[set], contrast = lab[contrast], n_donors, mean_log2_difference = round(mean_diff, 3),
+            donors_higher = donors_up, p = signif(p, 3), fdr = signif(fdr, 3), detected_share = round(detected_share, 3)) %>%
+  arrange(factor(measure, meas), factor(contrast, lab), gene)
+save_tsv(t26, "supp_table26_geomx_genes.tsv")
+```
+
+```{r st26}
+createDT(head(data.table::fread("../output/tables/supp_table26_geomx_genes.tsv"), 1000), caption = "supp_table26_geomx_genes.tsv")
+```
+
+## Supplementary Table 27
+
+```{r supp_table27, eval=FALSE}
+# Supplementary Table 27: lines of evidence for every L-R pair with significant links among microglial states
+# (Results "Spatial co-expression of inferred interactions"; Figure 7e shows the microglia-expressed pairs with >= 3 of 4).
+#   supp_table27_lr_evidence.tsv  one row per L-R pair: CellChat AD vs CT, pathology-associated cell pairs with the
+#                                 AD-higher link (line 1), Visium co-localization (line 2), GeoMx at plaques (line 3),
+#                                 NICHES toward pathology in Avey et al. 2025 (line 4), whether all genes are expressed by
+#                                 microglia (the 151 pairs of the text) and the number of lines met.
+# Input: results/lr_evidence_overlap.csv (evidence_run), as Figure 7e.
+suppressPackageStartupMessages(library(dplyr))
+ov <- as.data.frame(data.table::fread("results/lr_evidence_overlap.csv"))
+na0 <- function(v) ifelse(is.na(v), "", v)
+t27 <- ov %>% transmute(
+  interaction = interaction_name_2, pathway = pathway_name, ligand_genes, receptor_genes,
+  all_genes_expressed_by_microglia = microglia_expressed %in% TRUE, lines_of_evidence = n_perspectives,
+  cellchat_prob_AD = signif(prob_AD, 3), cellchat_prob_CT = signif(prob_CT, 3), cellchat_log2FC_AD_CT = round(log2FC_AD_CT, 3),
+  cellchat_inferred_in = inferred_in,
+  line1_cellchat_higher_in_AD = ifelse(na0(key_cell_pairs_higher_AD) == "", "none", "yes"),  # one criterion: met or not
+  line1_pathology_cell_pairs_higher_AD = na0(key_cell_pairs_higher_AD), pathology_cell_pairs_higher_CT = na0(key_cell_pairs_higher_CT),
+  line2_visium_colocalization = st_evidence, visium_median_z_avey = round(Avey_ct_median_z_sections, 3),
+  visium_median_z_miyoshi = round(Miyoshi_ct_median_z_sections, 3),
+  visium_microglial_null_z_avey = round(Avey_median_z_sections, 3), visium_microglial_null_z_miyoshi = round(Miyoshi_median_z_sections, 3),
+  line3_geomx_at_plaques = pathology_evidence, geomx_ligand_log2FC = round(geomx_ligand_log2FC, 3),
+  geomx_receptor_log2FC = round(geomx_receptor_log2FC, 3), geomx_plaque_enriched_cell_pairs = na0(geomx_plaque_cell_pairs),
+  line4_niches_toward_pathology = niches_evidence, niches_contrasts = na0(avey_niches_contrasts)) %>%
+  arrange(desc(all_genes_expressed_by_microglia), desc(lines_of_evidence), interaction)
+save_tsv(t27, "supp_table27_lr_evidence.tsv")
+```
+
+```{r st27}
+createDT(head(data.table::fread("../output/tables/supp_table27_lr_evidence.tsv"), 1000), caption = "supp_table27_lr_evidence.tsv")
+```
+
+## Figure 7 and Supplementary Figure S23
+
+```{r fig7_supp23, eval=FALSE}
+local({
+# Figure 7 (spatial co-expression of the inferred interactions) and Supplementary Figure S23 (extended spatial data).
+# Plain panels, one ggplot each: Figure 7 b-e = p7b, p7c, p7e, p7f (one page each of fig7.pdf); Supplementary Figure
+# S23 a-d = s29a-s29d. Figure 7a is a schematic (no data).
+# Inputs:  results/ (from scripts/, e.g.
+#          evidence_run, export_coloc_maps(), export_coloc_null()), Avey et al. 2025 supplementary tables
+#          (../data/avey2025_supp_tables/), ../MultiNicheNet/data/
+# Outputs: fig7.pdf, supp_fig23.pdf
+
+suppressPackageStartupMessages(library(ggforce))
+RS <- "results/"
+ST7 <- "../data/avey2025_supp_tables/"
+rd <- function(f, ...) as.data.frame(data.table::fread(paste0(RS, f), ...))
+th <- theme_classic(base_size = 8)
+fill29 <- function(lim, name) scale_fill_gradient2(low = "#2166ac", mid = "white", high = "#b2182b", limits = c(-lim, lim), oob = scales::squish,
+                                                   na.value = "grey90", name = name, guide = guide_colourbar(display = "rectangles"))  # no raster: Quartz's PDF device (macOS) draws rasters upside down
+
+# ---------------------------------------------------------------- Figure 7b, Supplementary Figure S23a: co-localization z
+ph <- as.data.frame(data.table::fread("work/donor_pheno.tsv"))  # AD = NIA-Reagan 1-2
+# Rows (fig7b_run): the five microglia-expressed, testable L-R pairs with the largest AD/CT change on the
+# Mic.12/Mic.13 pathology links (Supplementary Table 19), two prior-hypothesis pairs, and the state markers of the
+# links replicated in all three cohorts; complex subunits summed; z per section vs random microglial gene pairs
+# (run_coloc_all_pairs)
+F7 <- rd("fig7b_colocalization_sections.csv")
+pair_order <- unique(F7$pair)
+grp <- F7$group[match(pair_order, F7$pair)]
+pair_lab <- setNames(ifelse(grp == "markers", paste(sub("~", " / ", pair_order), "markers"), pair_order), pair_order)
+pair_lab[grp == "prior"] <- paste0(pair_lab[grp == "prior"], "*")  # * prior-hypothesis pair
+jitter_by <- function(y, g, w) ave(y, g, FUN = function(v) { set.seed(round(v[1] * 100)); v + runif(length(v), -w, w) })
+
+# ---------------------------------------------------------------- Figure 7c: example section maps (B17078/3: above the null on every row of b, and closest to their medians)
+mp <- rd("coloc_maps_B17078_3.csv")
+# one row per L-R pair: each spot's own expression of L and R, the neighbourhood scores the test uses (L, R) and the
+# joint score min(L, R); red outlines: the 7-spot neighbourhoods of co-hot spots (both scores in the top 20%)
+HOT <- "#d7191c"
+# outline of the 7-spot neighbourhoods (spot + its 6 grid neighbours, pitch 1, at 0, 60, ... 300 degrees) of the co-hot
+# spots: the hexagon edges of the union that face a spot outside it
+nbhd_outline <- function(hot) {
+  u <- cbind(cos(0:5 * pi / 3), sin(0:5 * pi / 3)); key <- function(x, y) paste(round(x, 1), round(y, 1))
+  nb <- unique(do.call(rbind, lapply(0:6, function(k) if (k == 0) hot else data.frame(x = hot$x + u[k, 1], y = hot$y + u[k, 2]))))
+  nb <- nb[!duplicated(key(nb$x, nb$y)), ]; inside <- key(nb$x, nb$y)
+  do.call(rbind, lapply(1:6, function(k) {
+    e <- nb[!key(nb$x + u[k, 1], nb$y + u[k, 2]) %in% inside, ]; h <- 1 / (2 * sqrt(3))  # half an edge
+    data.frame(x = e$x + u[k, 1] / 2 - u[k, 2] * h, y = e$y + u[k, 2] / 2 + u[k, 1] * h,
+               xend = e$x + u[k, 1] / 2 + u[k, 2] * h, yend = e$y + u[k, 2] / 2 - u[k, 1] * h)
+  }))
+}
+hex <- function(v, fill_scale, title, hot = NULL) {  # one section map, spots as hexagons that tile the grid (pitch 1)
+  p <- ggplot(data.frame(x = mp$x, y = mp$y, v = v)) +
+    geom_regon(aes(x0 = x, y0 = y, sides = 6, r = 1 / sqrt(3) * 1.02, angle = pi / 6, fill = v), colour = NA) + fill_scale
+  if (!is.null(hot)) p <- p + geom_segment(data = nbhd_outline(mp[hot, c("x", "y")]), aes(x, y, xend = xend, yend = yend),
+                                           linewidth = 0.2, colour = HOT, inherit.aes = FALSE)
+  p + labs(title = title, fill = NULL) + coord_fixed() + theme_void(base_size = 7) + theme(legend.position = "bottom")
+}
+expr_scale <- function(v) scale_fill_gradientn(colours = viridisLite::cividis(9), limits = c(0, quantile(v, 0.99)), oob = scales::squish)
+score_scale <- function(pal) scale_fill_gradientn(colours = c("grey90", RColorBrewer::brewer.pal(9, pal)[3:9]), limits = c(-1.5, 1.5), oob = scales::squish)
+# the test on this section: observed partial correlation r of the L and R neighbourhood scores (purple) against 300
+# random pairs of microglia-enriched genes from the same expression deciles (grey; the null of b), redrawn for this
+# section by export_coloc_null() (the observed r is the one tested)
+NULLS <- rd("coloc_null_B17078_3.csv")
+null_hist <- function(pair) {
+  d <- NULLS[NULLS$pair == pair, ]; obs <- d$r[d$kind == "observed"]; nl <- d$r[d$kind == "null"]
+  z <- (obs - mean(nl)) / sd(nl)
+  ggplot(data.frame(r = nl), aes(r)) + geom_histogram(bins = 25, fill = "grey80") +
+    geom_vline(xintercept = obs, colour = "#7b3294") +
+    labs(x = "partial r", y = NULL, title = sprintf("%s vs null\nr = %.3f, z = %.1f", pair, obs, z)) + theme_classic(base_size = 7)
+}
+pair_row <- function(lig, rec) {
+  hot <- mp[[paste0("both_", lig, "_", rec)]]
+  wrap_plots(hex(mp[[paste0("expr_", lig)]], expr_scale(mp[[paste0("expr_", lig)]]), paste(lig, "expression")),
+             hex(mp[[paste0("expr_", rec)]], expr_scale(mp[[paste0("expr_", rec)]]), paste(rec, "expression")),
+             hex(mp[[lig]], score_scale("Greens"), paste(lig, "score (L)"), hot),
+             hex(mp[[rec]], score_scale("Blues"), paste(rec, "score (R)"), hot),
+             hex(pmin(mp[[lig]], mp[[rec]]), score_scale("Purples"), sprintf("min(%s, %s)", lig, rec), hot), null_hist(paste0(lig, "-", rec)), nrow = 2) +
+    plot_annotation(title = sprintf("c  Example ST section B17078/3 (Avey et al. 2025), %s-%s", lig, rec))
+}
+LAY <- c(L1 = "#8e6cc0", "L2-3" = "#4daf6a", "L3-5" = "#7fb7e6", L5 = "#2b7a78", L6 = "#f0a04b", WM = "#f2d65c", "wm/glia" = "#e9e4b0",
+         meninges = "#bdbdbd", "L1-5 Low UMI" = "#555555", "Blood vessel" = "#e05050", Interneuron = "#3b1f1f")  # as Avey et al. Fig 1
+lay <- c(HBB = "Blood vessel", "NPY/SST" = "Interneuron", L4 = "L3-5", mito = "L1-5 Low UMI")[mp$layer]; lay[is.na(lay)] <- mp$layer[is.na(lay)]  # names as in Avey et al.
+p7c_layers <- hex(factor(lay, names(LAY)), scale_fill_manual(values = LAY, drop = TRUE), "c  Example ST section B17078/3, annotated layers") + theme(legend.position = "right")
+p7c <- list(p7c_layers, pair_row("SPP1", "CD44"), pair_row("APOE", "TREM2"))  # one page each
+
+# ---------------------------------------------------------------- Figure 7b: both datasets (Avey et al. 2025, Miyoshi et al. 2024)
+rep_pairs <- pair_order  # the order (and labels) of b
+ro <- F7[F7$dataset == "Avey et al. 2025", c("pair", "section", "z")]  # per section (77; 3-4 per donor); the test (P) stays per donor
+mi <- F7[F7$dataset == "Miyoshi et al. 2024", ]; mi$sample <- mi$section
+fixdx <- read.delim("work/miyoshi2024/adds_patient_data.tsv")  # GEO object mislabels 5 donors (authors' README): their Supp Table 1
+mi$diagnosis <- fixdx$Diagnosis[match(mi$sample, fixdx$Seq.ID)]
+DS <- c("Avey et al. 2025" = "#4d4d4d", "Miyoshi et al. 2024" = "#1b9e77")  # datasets, not AD/control: neutral colours
+both_ds <- rbind(data.frame(ro[, c("pair", "z")], sec = ro$section, ds = names(DS)[1], off = 0.18),
+                 data.frame(mi[, c("pair", "z")], sec = mi$sample, ds = names(DS)[2], off = -0.18))
+both_ds$yi <- match(both_ds$pair, rev(rep_pairs)) + both_ds$off
+both_ds$yj <- jitter_by(both_ds$yi, paste(both_ds$pair, both_ds$ds), 0.08)
+both_ds$ds <- factor(both_ds$ds, names(DS)); md <- aggregate(z ~ pair + ds + yi, both_ds, median)
+cnt <- data.frame(yi = seq_along(rep_pairs), lab = sapply(rev(rep_pairs), function(p)
+  sprintf("%d/%d | %d/39", sum(ro$z[ro$pair == p] > 0), sum(ro$pair == p), sum(mi$z[mi$pair == p] > 0))))
+ex_sec <- both_ds[both_ds$sec %in% "B17078/3", ]  # the section of c, circled
+p7b <- ggplot(both_ds, aes(z, yj, colour = ds)) + geom_vline(xintercept = 0, colour = "grey60") +
+  geom_point(size = 1, alpha = 0.6) +
+  geom_segment(data = md, aes(x = z, xend = z, y = yi - 0.17, yend = yi + 0.17), linewidth = 1) +  # median per dataset
+  geom_point(data = ex_sec, aes(z, yj), colour = HOT, shape = 1, size = 2, inherit.aes = FALSE) +
+  scale_colour_manual(values = DS, name = NULL) +
+  scale_y_continuous(breaks = cnt$yi, labels = paste0(pair_lab[rev(rep_pairs)], " (", cnt$lab, ")")) +
+  labs(x = "co-localization z vs random microglial gene pairs (per section)", y = NULL, tag = "b",
+       title = "Co-localization per section, both Visium datasets (brackets: sections\nabove null, Avey et al. 2025 | Miyoshi et al. 2024; red circle: section of c)") +
+  th + theme(legend.position = "top", plot.title.position = "plot")
+
+# ---------------------------------------------------------------- Supplementary Figure S23a: ROSMAP co-localization vs pathology
+pa <- rd("fig7b_colocalization_by_pathology.csv")
+path <- c("amyloid", "tangles", "tdp43", "hs", "arteriolosclerosis", "caa")
+hp <- do.call(rbind, lapply(path, function(k) data.frame(pair = pa$pair, trait = k, rho = pa[[paste0("rho_", k)]], p = pa[[paste0("p_", k)]])))
+hp <- hp[hp$pair %in% rep_pairs, ]
+
+# ---------------------------------------------------------------- Supplementary Figure S23b-c: NICHES L-R contrasts (Avey et al. Supp Table 7)
+t7 <- as.data.frame(rbind(data.table::fread(paste0(ST7, "supplementary-table-7-niches-de-abetanolowhigh.csv"), skip = 1),
+                          data.table::fread(paste0(ST7, "supplementary-table-7-niches-de-gliahigh-vs-glialow.csv"), skip = 1)))
+contrasts <- c("LOWvsNO" = "low Aβ\nvs no Aβ", "LOWvsHIGH" = "low Aβ\nvs high Aβ",
+               "glia+ vs. glia- (high Abeta)" = "glia-high vs\nglia-low\n(high-Aβ spots)", "glia+ vs. glia-" = "glia-high vs\nglia-low\n(all spots)")
+show <- c("APOE—TREM2", "C3—ITGAX", "C3—ITGAM", "C3—C3AR1", "C3—ITGB2", "SPP1—CD44", "SPP1—ITGA5", "LGALS9—CD44", "HLA-DRA—CD4",
+          "NRXN1—NLGN1", "MIF—CD74-CXCR4", "MIF—CD44", "GAS6—MERTK", "TGFB1—TGFBR1", "TGFB1—TGFBR2")
+# the five contrasts toward pathology counted in Figure 7e (evidence_run); low vs high Abeta is not one (both have Abeta)
+contrasts_d <- c("LOWvsNO" = "low Aβ\nvs no Aβ", "HIGHvsNO" = "high Aβ\nvs no Aβ", "glia+ vs. glia-" = "glia-high\nvs low\n(all spots)",
+                 "glia+ vs. glia- (low Abeta)" = "glia-high\nvs low\n(low-Aβ)", "glia+ vs. glia- (high Abeta)" = "glia-high\nvs low\n(high-Aβ)")
+hg <- expand.grid(lr = show, model = names(contrasts_d), stringsAsFactors = FALSE)
+hg <- merge(hg, t7[, c("model", "ligand_receptor", "logFC", "adj.P.Val")], by.x = c("lr", "model"), by.y = c("ligand_receptor", "model"), all.x = TRUE)
+hg$lab <- ifelse(is.na(hg$logFC), "not tested", sprintf("%+.2f%s", hg$logFC,
+                 ifelse(hg$adj.P.Val < .001, "***", ifelse(hg$adj.P.Val < .01, "**", ifelse(hg$adj.P.Val < .05, "*", "")))))
+md7 <- "../MultiNicheNet/data/"
+cc <- as.data.frame(data.table::fread(paste0(md7, "cellchat_interactions_allcells.tsv")))
+lrg <- as.data.frame(data.table::fread(paste0(md7, "cellchat_lr_genes.tsv")))
+kp <- as.data.frame(data.table::fread(paste0(md7, "key_cell_pairs.tsv")))
+mk <- unique(cc$interaction_name[paste(cc$sender, cc$receiver) %in% paste(kp$sender, kp$receiver)])
+kl <- lrg[lrg$interaction_name %in% mk, ]
+kpairs <- unique(unlist(Map(function(l, r) as.vector(outer(strsplit(l, ";")[[1]], strsplit(r, ";")[[1]], paste, sep = "|")),
+                            as.character(kl$ligand_genes), as.character(kl$receptor_genes))))
+lig <- sub("—.*", "", t7$ligand_receptor)
+rec <- strsplit(sub(".*—", "", t7$ligand_receptor), "-")
+t7$key <- mapply(function(l, rs) any(paste(l, rs, sep = "|") %in% kpairs), lig, rec)
+en <- rd("plaque_lr_niches_enrichment.csv")  # Mann-Whitney P from niches_run
+bx <- t7[t7$model %in% names(contrasts), ]; bx$model <- factor(bx$model, names(contrasts))
+
+# ---------------------------------------------------------------- Figure 7d: microglia on plaques, GeoMx (GSE306381)
+# Per donor (27 with all three area types): depth-matched log2 CPM of IBA1+ areas on plaques (plaque-contacting) and next to
+# plaques (periplaque), minus plaque-free areas. From scripts/geomx_prep.R.
+gx <- as.data.frame(data.table::fread("results/geomx_plaque/gse306381_donor_means_depthmatched.csv"))
+gx_genes <- c("C3", "C3AR1", "ITGAM+ITGB2", "TGFB1", "ACVR1B+TGFBR2", "SPP1", "ITGA5+ITGB1", "CD44", "APOE", "TREM2", "ITGAX+ITGB2",
+              "CPM", "PTPRG+SPP1+TREM2", "CX3CR1+P2RY12")  # the sides of b, in its order (summed sides: log2(1 + summed CPM))
+gx_full <- names(which(table(gx$donor) == 3))
+gx_area <- c(P = "plaque-contacting", PP = "periplaque")
+gx_a <- gx[gx$treatment == "A" & gx$donor %in% gx_full, ]
+gx_l <- do.call(rbind, lapply(names(gx_area), function(tp) {
+  b <- gx[gx$treatment == tp, ]; b <- b[match(gx_a$donor, b$donor), ]
+  do.call(rbind, lapply(gx_genes, function(g) data.frame(donor = gx_a$donor, group = gx_a$group, gene = g, area = gx_area[[tp]], d = b[[g]] - gx_a[[g]])))
+}))
+gx_l$gene <- factor(gx_l$gene, gx_genes); gx_l$area <- factor(gx_l$area, c("periplaque", "plaque-contacting"))
+gx_n <- aggregate(d ~ gene + area, gx_l, function(v) sprintf("%d/%d", sum(v > 0), length(v)))
+gx_m <- aggregate(d ~ gene + area, gx_l, median)
+# One row per side of b (top to bottom as b), median and IQR over the 27 donors, donors higher in brackets
+gx_l$gene <- factor(gx_l$gene, rev(gx_genes))
+gs <- do.call(rbind, lapply(split(gx_l, list(gx_l$gene, gx_l$area), drop = TRUE), function(d) data.frame(
+  gene = d$gene[1], area = d$area[1], med = median(d$d), lo = quantile(d$d, 0.25), hi = quantile(d$d, 0.75),
+  n = sprintf("%d/%d", sum(d$d > 0), nrow(d)), p = wilcox.test(d$d)$p.value)))
+gs$area <- factor(gs$area, c("periplaque", "plaque-contacting"))
+n_pc <- with(gs[gs$area == "plaque-contacting", ], setNames(n, gene))
+p7e <- ggplot(gs, aes(med, gene, colour = area)) + geom_vline(xintercept = 0, colour = "grey60") +
+  geom_errorbarh(aes(xmin = lo, xmax = hi), height = 0, position = position_dodge(0.6)) +
+  geom_point(aes(shape = p < 0.05), position = position_dodge(0.6)) +
+  scale_shape_manual(values = c(`FALSE` = 1, `TRUE` = 16), labels = c("P ≥ 0.05", "P < 0.05, nominal"), name = NULL) +
+  scale_colour_manual(values = c(periplaque = "grey55", `plaque-contacting` = "#d95f02"), name = NULL) +
+  scale_y_discrete(labels = function(v) paste0(v, " (", n_pc[v], ")")) +
+  labs(x = "log2 difference vs plaque-free\n(median, IQR, 27 donors)", y = NULL, tag = "d",
+       title = "IBA1+ microglia on or next to plaques vs plaque-free\n(GeoMx, Wood et al. 2025; brackets: donors higher, plaque-contacting)") +
+  th + theme(legend.position = "bottom")
+
+# ---------------------------------------------------------------- Figure 7e: the L-R pairs with >= 3 of 4 lines of evidence
+# evidence_run: (1) CellChat link higher in AD in a cell pair associated with pathology (Supplementary
+# Table 16 refit, FDR < 0.05; met = "yes"); (2) Visium co-localization (Supplementary Table 25), FDR < 0.05 and z > 0
+# against both nulls (cell-type-matched genes and random microglial gene pairs, as b): strong = both datasets,
+# moderate = one; (3) GeoMx (Figure 7d and Supplementary Figure S23d): strong = L and R up at plaques, moderate = one
+# up and the other not down, or (states) sender and receiver states both enriched at plaques; (4) NICHES
+# (Supplementary Figure S23c): strong = higher toward pathology in >= 2 of its 5 contrasts, moderate = 1. All genes
+# expressed by microglia (rule of Figure 5b). Below: the Mic.12/Mic.13 cell pairs (both states enriched at plaques,
+# Supplementary Figure S23d) with the AD-higher link, and the number of other pathology-associated cell pairs with it.
+ov <- rd("lr_evidence_overlap.csv")
+ov <- ov[ov$n_perspectives >= 3 & ov$microglia_expressed %in% TRUE, ]
+lev <- function(v) ifelse(grepl("^strong", v), "strong", ifelse(grepl("states", v), "moderate (states)", ifelse(grepl("^moderate", v), "moderate", "none")))
+ev <- data.frame(lr = ov$interaction_name_2, n = ov$n_perspectives,
+                 `CellChat: higher in AD` = ifelse(ov$key_cell_pairs_higher_AD %in% c("", NA), "none", "yes"),
+                 `Visium co-localization` = lev(ov$st_evidence), `GeoMx: at plaques` = lev(ov$pathology_evidence),
+                 `NICHES: toward Aβ/glia` = lev(ov$niches_evidence), check.names = FALSE)
+score <- rowSums(sapply(ev[, 3:6], function(v) c(none = 0, `moderate (states)` = 0.5, moderate = 1, yes = 1, strong = 2)[v]))
+ev <- ev[order(-ev$n, -score, ev$lr), ]; lr_ord <- gsub(" - ", "-", ev$lr)
+ROWS <- names(ev)[3:6]; CPS <- c("Mic.12→Mic.12", "Mic.12→Mic.13", "Mic.13→Mic.12", "Mic.13→Mic.13")
+fl <- do.call(rbind, lapply(ROWS, function(k) data.frame(lr = lr_ord, row = k, v = ev[[k]])))
+kc <- strsplit(ifelse(is.na(ov$key_cell_pairs_higher_AD), "", ov$key_cell_pairs_higher_AD), "; "); names(kc) <- ov$interaction_name_2
+kc <- kc[ev$lr]
+cpl <- do.call(rbind, lapply(CPS, function(c) data.frame(lr = lr_ord, row = c, v = ifelse(sapply(kc, function(x) c %in% x), "AD-higher link", "none"))))
+oth <- data.frame(lr = lr_ord, row = "other cell pairs (n)", n = sapply(kc, function(x) sum(!x %in% CPS & x != "")))
+yl <- c(ROWS, CPS, "other cell pairs (n)")
+EVC <- c(yes = "grey35", strong = "#08519c", moderate = "#6baed6", `moderate (states)` = "#c6dbef", `AD-higher link` = "#b2182b")
+pts <- rbind(fl, cpl); pts <- pts[pts$v != "none", ]
+lines4 <- setNames(factor(paste(ev$n, "of 4 lines of evidence"), unique(paste(ev$n, "of 4 lines of evidence"))), lr_ord)  # facets: 4 of 4, then 3 of 4
+on <- function(d) transform(d, lines = lines4[d$lr])
+p7f <- ggplot(mapping = aes(factor(lr, lr_ord), row)) +
+  geom_point(data = on(expand.grid(lr = lr_ord, row = yl[1:8], stringsAsFactors = FALSE)), size = 0.5, colour = "grey80") +
+  geom_point(data = on(pts), aes(fill = v), shape = 21, size = 2.5) +
+  geom_text(data = on(oth[oth$n > 0, ]), aes(label = n), size = 2) +
+  facet_grid(. ~ lines, scales = "free_x", space = "free_x") +
+  scale_fill_manual(values = EVC, breaks = names(EVC), name = NULL) + scale_y_discrete(limits = rev(yl)) +
+  labs(x = NULL, y = NULL, tag = "e",
+       title = "Microglial L-R pairs with at least 3 of 4 lines of evidence\n(top) and their AD-higher Mic.12/Mic.13 cell pairs (bottom)") +
+  th + theme(axis.text.x = element_text(angle = 50, hjust = 1), legend.position = "top")
+
+# ---------------------------------------------------------------- Figure 7: one page per panel (b-e; c on three pages)
+cairo_pdf(out_file("fig7.pdf"), width = 7, height = 5, onefile = TRUE)
+for (p in c(list(p7b), p7c, list(p7e, p7f))) print(p)
+invisible(dev.off())
+
+# ---------------------------------------------------------------- Supplementary Figure S23d: state programs in plaque-contacting microglia (GeoMx)
+# scripts/geomx_stress.R: per-AOI score = mean logCPM of the program minus 200 expression-matched random sets,
+# plaque-contacting vs plaque-free AOIs of the same donors (limma, donor block), adjusted for contamination by
+# oligodendrocyte, astrocyte, neuron and endothelial markers; and the purest plaque-free AOI per donor (donor-level).
+SQ <- "results/geomx_stress/"
+# one analysis: per donor, the mean difference over all its plaque-contacting x plaque-free area pairs; t test across donors
+gp <- read.csv(paste0(SQ, "matched_donor_effects.csv"))
+gp <- gp[gp$analysis == "all P x A", c("set", "est", "lo", "hi", "donors_up", "n_donors", "p_t")]
+gp <- gp[gp$set != "Mic.11", ]  # Mic.11 is not shown, as in Figure 7b and Supplementary Figure S23a
+gp$q <- p.adjust(gp$p_t, "BH")  # FDR over the 24 programs
+names(gp)[2] <- "score_logFC"
+gs <- gp
+gs$set <- sub(" \\(.*\\)", "", sub("\\[nonMic\\] ", "", gs$set))
+key <- c("Mic.12", "Mic.13", "Mic.12-13", "Mic.15")
+ord <- gs$set
+ord <- sub(" \\(.*\\)", "", sub("\\[nonMic\\] ", "", ord))[order(gs$score_logFC)]
+gs$grp <- ifelse(gs$set %in% key, "Mic.12/13/15", ifelse(grepl("^Mic", gs$set), "other microglial states", "other cell types"))
+
+# ---------------------------------------------------------------- Supplementary Figure S23 a-d
+t29 <- theme_bw(base_size = 8) + theme(panel.grid = element_blank())
+blue29 <- "#2a78d6"
+
+# a: co-localization vs pathology (ROSMAP); L-R pairs above, the state-marker pair below
+TRAIT <- c(amyloid = "Amyloid-β", tangles = "PHFtau tangles", tdp43 = "TDP-43", hs = "Hippocampal sclerosis",
+           arteriolosclerosis = "Arteriolosclerosis", caa = "CAA")
+row_lab <- function(v) unname(pair_lab[v])
+hp$kind <- factor(c(top = "L-R", prior = "prior", markers = "markers")[grp[match(hp$pair, pair_order)]], c("L-R", "prior", "markers"))
+hp$row <- factor(hp$pair, rev(rep_pairs))
+s29a <- ggplot(hp, aes(factor(trait, names(TRAIT)), row, fill = rho)) + geom_tile(colour = "white") +
+  geom_text(aes(label = sprintf("%+.2f%s", rho, ifelse(p < 0.05, "*", ""))), size = 2) +
+  facet_grid(kind ~ ., scales = "free_y", space = "free_y") + fill29(0.6, "Spearman ρ") +
+  scale_x_discrete(labels = TRAIT) + scale_y_discrete(labels = row_lab) +
+  labs(x = NULL, y = NULL, tag = "a", title = "Co-localization vs pathology, ROSMAP\n(21 donors; * P < 0.05, nominal)") +
+  t29 + theme(axis.text.x = element_text(angle = 40, hjust = 1))
+
+# b: NICHES t statistics, L-R pairs of the key CellChat cell pairs vs all other L-R pairs (Mann-Whitney P under each contrast)
+CB <- c("LOWvsNO" = "Low vs\nno Aβ", "LOWvsHIGH" = "Low vs\nhigh Aβ", "glia+ vs. glia- (high Abeta)" = "Glia-high\nvs low\n(high-Aβ)",
+        "glia+ vs. glia-" = "Glia-high\nvs low\n(all spots)")
+pl <- data.frame(model = factor(names(CB), names(CB)), lab = sprintf("P = %.3f", en$p[match(names(CB), en$contrast)]))
+s29b <- ggplot(bx, aes(model, t, fill = key)) + geom_hline(yintercept = 0, colour = "grey30") +
+  geom_boxplot(outlier.shape = NA) +
+  scale_fill_manual(values = c(`FALSE` = "grey88", `TRUE` = blue29), labels = c("other L-R pairs", "L-R pairs of the key CellChat cell pairs"), name = NULL) +
+  scale_x_discrete(labels = setNames(paste0(CB, "\n", pl$lab), names(CB))) + coord_cartesian(ylim = c(-8, 9)) +
+  labs(x = NULL, y = "NICHES L-R differential (t)", tag = "b",
+       title = "NICHES L-R scores in Aβ- and glia-stratified\nVisium spots (Avey et al. 2025)") +
+  t29 + theme(legend.position = "top", legend.direction = "vertical")
+
+# c: NICHES logFC of the CellChat microglial L-R pairs in the five contrasts toward pathology (grey, not tested)
+CD <- c("LOWvsNO" = "Low vs\nno Aβ", "HIGHvsNO" = "High vs\nno Aβ", "glia+ vs. glia-" = "Glia-high\nvs low\n(all spots)",
+        "glia+ vs. glia- (low Abeta)" = "Glia-high\nvs low\n(low-Aβ)", "glia+ vs. glia- (high Abeta)" = "Glia-high\nvs low\n(high-Aβ)")
+hg$lr2 <- factor(gsub("—", "-", hg$lr), rev(gsub("—", "-", show)))
+s29c <- ggplot(hg, aes(factor(model, names(CD)), lr2, fill = logFC)) + geom_tile(colour = "white") +
+  geom_text(aes(label = ifelse(is.na(logFC), "", lab)), size = 2) +
+  fill29(0.95, "logFC") + scale_x_discrete(labels = CD) +
+  labs(x = NULL, y = NULL, tag = "c",
+       title = "NICHES L-R logFC toward pathology (Avey et al. 2025,\ntheir Supp. Table 7; FDR * < 0.05, ** < 0.01, *** < 0.001; grey, not tested)") +
+  t29
+
+# d: microglial state programs at plaques (GeoMx); in brackets, donors higher in the donor-level analysis
+gs$grp2 <- factor(ifelse(gs$grp == "other cell types", "Other cell types", "Microglial states"), c("Microglial states", "Other cell types"))
+gs$sig <- factor(ifelse(gs$q < 0.05, "FDR < 0.05", "FDR ≥ 0.05"), c("FDR < 0.05", "FDR ≥ 0.05"))
+cnt <- transform(gp, set = sub(" \\(.*\\)", "", sub("\\[nonMic\\] ", "", set)), lab = sprintf("%d/%d", donors_up, n_donors))
+up <- setNames(cnt$lab, cnt$set)
+s29d <- ggplot(gs, aes(score_logFC, factor(set, ord), fill = sig)) +
+  geom_vline(xintercept = 0, colour = "grey30") +
+  geom_pointrange(aes(xmin = lo, xmax = hi), shape = 21, colour = blue29) +
+  facet_grid(grp2 ~ ., scales = "free_y", space = "free_y") +
+  scale_fill_manual(values = c("FDR < 0.05" = blue29, "FDR ≥ 0.05" = "white"), name = NULL) +
+  scale_y_discrete(labels = function(v) paste0(v, " (", up[v], ")")) +
+  labs(x = "Program score, plaque-contacting minus plaque-free\nmicroglia (log2, 95% CI)", y = NULL, tag = "d",
+       title = "Microglial state programs at plaques (GeoMx,\nWood et al. 2025; brackets, donors higher of 27)") +
+  t29 + theme(legend.position = "bottom")
+
+s29 <- (s29a | s29b) / (s29c | s29d)
+cairo_pdf(out_file("supp_fig23.pdf"), width = 10, height = 10)
+print(s29)
+invisible(dev.off())
+})
+```
+
+# Session info
+```{r session}
+sessionInfo()
+```
